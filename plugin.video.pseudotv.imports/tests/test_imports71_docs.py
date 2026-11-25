@@ -66,11 +66,12 @@ def test_one_version_everywhere():
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     """V1. Kodi shows at most 1,500 characters. imports.72 (a deliberate edit): imports.72's block leads, the imports.71
-    block follows, imports.70's left the news."""
+    block follows, imports.70's left the news. imports.73 (a deliberate edit): imports.73's block leads, then
+    imports.72's, then imports.71's."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.72', 'v0.8.0+imports.71']
+        'v0.8.0+imports.73', 'v0.8.0+imports.72', 'v0.8.0+imports.71']
     block = news.split('v0.8.0+imports.71\n', 1)[1]
     for words in ('no longer stops by itself', 'Listening', 'Force background service to reload', 'restart Kodi'):
         assert words in block, words

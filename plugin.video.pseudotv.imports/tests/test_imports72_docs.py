@@ -51,22 +51,28 @@ def _entry():
 def _section():
     text = _read(ROOT, 'FORK_NOTES.md')
     start = text.index(SECTION)
-    return text[start:text.index('**Maintenance posture**', start)]
+    # imports.73 (a deliberate edit): the section ends where the next one begins (imports.73's follows it now)
+    return text[start:text.index('\n**', start + len(SECTION))]
 
 
 def test_one_version_everywhere():
-    assert _addon().get('version') == VERSION
-    assert _news().startswith('v%s\n' % VERSION)
-    assert changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt')).startswith('v.%s\n' % VERSION)
+    # imports.73 (a deliberate edit): imports.72 is no longer the newest release. Its entry and its news block are
+    # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    version = _addon().get('version')
+    assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 72
+    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    text = _read(ADDON, 'changelog.txt')
+    assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
-    """Kodi shows at most 1,500 characters: imports.72's block leads, imports.71's follows, imports.70's left."""
+    """Kodi shows at most 1,500 characters: imports.72's block leads, imports.71's follows, imports.70's left.
+    imports.73 (a deliberate edit): imports.73's block leads now, imports.72's and imports.71's follow."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.72', 'v0.8.0+imports.71']
-    block = news.split('v0.8.0+imports.71')[0]
+        'v0.8.0+imports.73', 'v0.8.0+imports.72', 'v0.8.0+imports.71']
+    block = news.split('v0.8.0+imports.72\n', 1)[1].split('v0.8.0+imports.71')[0]
     for words in ('Up next card', "show's last seconds", 'both lines', '"You\'re Watching: ..."', '"Next @ time: ..."',
                   'ends with "..."'):
         assert words in block, words
@@ -74,8 +80,9 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
 
 def test_the_pop_up_says_what_you_will_notice():
     """The plan's 'What you'll notice', in plain words, above the engineering notes; within the pop-up's limit
-    (test_imports55 holds it at 2,500); no code words."""
-    popup = changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt'))
+    (test_imports55 holds it at 2,500); no code words. imports.73 (a deliberate edit): the pop-up part of imports.72's
+    entry, no longer the newest."""
+    popup = _entry().split('--- engineering notes ---', 1)[0]
     assert len(popup) < 2500 and popup.count('\nv.') == 0
     for words in ('always shows both its lines', '"You\'re Watching: ..."', '"Next @ time: ..."', '21 November',
                   'Saturday Morning", then "TV"', '"between shows"', 'three dots',
