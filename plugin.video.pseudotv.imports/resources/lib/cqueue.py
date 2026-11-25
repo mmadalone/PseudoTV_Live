@@ -144,9 +144,19 @@ class CustomQueue(object):
                     
 
     def _exe(self, func, *args, **kwargs):
-        self.log(f"_exe, func = {func.__name__}, useExecutor = {self.useExecutor}")
-        if self.useExecutor: self.futures.add(self.executor.submit(func(*args, **kwargs)))
-        else: func(*args, **kwargs)
+        self.log(f"_exe, func = {func.__name__}")
+        # madteevee (imports fork, imports.73): the job runs here, on the pop thread, and nothing is
+        # kept, whatever Enable_Executor says. With it on, the job ran here all the same, then its
+        # RESULT went to the thread pool (the executor's submit) and the Future that came back went
+        # into the class-level set `futures`. Executor.submit takes the callable itself and calls it
+        # on a pool thread, so the pool called None() (or True(), or a dict) and kept the TypeError in
+        # that Future, and the set kept the Future until Kodi restarted: about 2.1 KB a job, some
+        # 24,000 jobs a day (measured 2026-11-24/25). Nothing empties that set: its only reader,
+        # _worker, is a generator function, so the thread _run starts on it runs nothing. Jobs still
+        # run one at a time, in priority order, on this thread, and builder.py's serial builds rely
+        # on that: handing the job itself to the pool (upstream's later change) would run jobs side
+        # by side. A job's result is not used. Enable_Executor still switches pool.py's executor.
+        func(*args, **kwargs)
             
             
     def _exists(self, package: tuple, priority: int = 0, timer: int = 0):
