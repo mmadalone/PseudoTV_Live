@@ -448,7 +448,7 @@ When adding new fixes, prefer one logical commit per fix on top of the squashed 
 
 ## Release / Kodi repo
 
-The fork ships its own Kodi addon repo so the live install can auto-update from the fork instead of from upstream. Layout:
+The fork ships its own Kodi addon repo so the live install can auto-update from the fork instead of from upstream. It also publishes `service.cec.power`, which is developed in its own repo (see "Add-ons from other repos" below). Layout:
 
 | Branch | Role |
 |---|---|
@@ -515,7 +515,9 @@ The tag uses `-` instead of `+` because some git tooling chokes on `+` in tag na
 
 # 1. build locally first — the zip is made from the working tree, so check
 #    that only the imports addon changes version and that every file in its
-#    zip is git-tracked (nothing local or private slips in)
+#    zip is git-tracked (nothing local or private slips in). release.py also
+#    clones service.cec.power at its pinned tag from GitHub (needs network and
+#    the tag pushed). A non-zero exit: don't tag, and don't publish _site/.
 python3 release.py
 
 # 2. tag and push the tag
@@ -523,7 +525,7 @@ git tag -a v0.8.0-imports.NN -m "fork release v0.8.0+imports.NN"
 git push fork v0.8.0-imports.NN
 
 # 3. after the workflow (~1 min): check both the Kodi repo and the release page
-curl -s https://raw.githubusercontent.com/mmadalone/PseudoTV_Live/gh-pages/addons.xml | grep -o 'id="plugin.video.pseudotv.imports"[^>]*version="[^"]*"'
+curl -s https://raw.githubusercontent.com/mmadalone/PseudoTV_Live/gh-pages/addons.xml | grep -o -E 'id="(plugin.video.pseudotv.imports|service.cec.power)"[^>]*version="[^"]*"'
 gh release view v0.8.0-imports.NN --repo mmadalone/PseudoTV_Live --json name,assets
 ```
 
@@ -554,11 +556,24 @@ git push fork madteevee-patches v0.7.3-madteevee.2
 
 ### Mirroring more addons in the fork repo
 
-`release.py`'s `ADDONS` list controls what gets packaged. Currently:
+`release.py`'s `ADDONS` list controls what gets packaged from this repo. Currently:
 - `plugin.video.pseudotv.live` (the patched main addon)
+- `plugin.video.pseudotv.imports` (the imports sibling addon)
 - `repository.mmadalone.pseudotv` (the repo addon itself, so future repo updates also flow through GH Pages)
+- `resource.images.pseudotv.logos.madteevee` (the parallel logos addon)
 
 Resource packs (`resource.images.pseudotv.logos`, bumpers, ratings, etc.) keep coming from upstream's `repository.pseudotv` since they don't need fork-specific patches. If you ever want the fork to be fully self-contained, copy those addon dirs into this repo, add to `release.py`'s `ADDONS` list, rerun.
+
+### Add-ons from other repos
+
+`release.py`'s `EXTERNAL_ADDONS` list publishes add-ons that live in their own git repo. Each entry is `(addon id, git URL, tag, paths)`. Today: `service.cec.power` from https://github.com/mmadalone/service.cec.power at its pinned tag, with the paths `addon.xml CHANGELOG.md LICENSE.txt resources` (the same list as that repo's README `git archive` command).
+
+- **How it builds:** a shallow clone at the tag into a temporary folder, a check that addon.xml's id matches and its version equals the tag (`v0.9.1` ↔ `0.9.1`), then `git archive` of those paths into `_site/<id>/<id>-<version>.zip`. Only the tag's tracked files ship.
+- **It fails hard:** no network, an unpushed tag, a version mismatch or a missing path exit non-zero, so the workflow publishes nothing.
+- **Publishing a new CEC version:** tag and push it in the CEC repo, bump the tag here, run `python3 release.py`, then release with the next Live or imports tag. To publish only the CEC change, `gh workflow run release.yml --repo mmadalone/PseudoTV_Live --ref madteevee-on-nightly` rebuilds everything from the branch as it is and makes no Release, so only do that when the branch holds no unreleased version bump.
+- **Never move a released tag:** Kodi wouldn't update a changed zip under the same version. Publish a new version instead.
+- **If the installable files change** in the CEC repo, change the path list here and in its README.
+- **On madteevee:** CEC and imports have an empty origin in Kodi's add-on database (installed by hand / symlinked), so Kodi never updates them from this repo. Don't use Install or Versions for them in the repo browser: that would make the repo their origin, and Kodi would then update them while running.
 
 ---
 

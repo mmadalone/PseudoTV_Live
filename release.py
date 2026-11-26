@@ -15,16 +15,22 @@ Layout produced (matches Kodi's repository <datadir> convention):
             repository.mmadalone.pseudotv-<VERSION>.zip
             icon.png
             fanart.jpg
+        service.cec.power/
+            service.cec.power-<VERSION>.zip      (EXTERNAL_ADDONS: built from its own repo)
 
 Run from the repo root:
     python3 release.py
+
+Needs git and network: EXTERNAL_ADDONS are cloned from GitHub at their pinned tag.
 
 Then publish _site/ via gh-pages branch (see FORK_NOTES.md).
 """
 import hashlib
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -38,6 +44,14 @@ ADDONS = [
     ("plugin.video.pseudotv.imports", "plugin.video.pseudotv.imports"),
     ("repository.mmadalone.pseudotv", "repository.mmadalone.pseudotv"),
     ("resource.images.pseudotv.logos.madteevee", "resource.images.pseudotv.logos.madteevee"),
+]
+
+# Add-ons developed in their own git repo, published from a pinned tag:
+# (addon_id, git_url, tag, paths). The tag must be "v" + the addon.xml version at that tag;
+# paths = the installable files, as in the add-on README's git archive command.
+EXTERNAL_ADDONS = [
+    ("service.cec.power", "https://github.com/mmadalone/service.cec.power.git", "v0.9.1",
+     ["addon.xml", "CHANGELOG.md", "LICENSE.txt", "resources"]),
 ]
 
 # Files/dirs to exclude from the addon zip
@@ -112,6 +126,34 @@ def copy_assets(addon_dir: Path, dest: Path, root: ET.Element) -> None:
         shutil.copy2(src, target)
 
 
+def build_external_addon(addon_id: str, url: str, tag: str, paths: list[str]) -> ET.Element:
+    """Shallow-clone url at tag into a temporary folder, check its addon.xml, and write
+    _site/<id>/<id>-<version>.zip with git archive (the tag's tracked files under one <id>/
+    folder). Any problem exits non-zero, so gh-pages is never replaced by a site without
+    this add-on."""
+    with tempfile.TemporaryDirectory(prefix="release-") as tmp:
+        src = Path(tmp) / addon_id
+        clone = ["git", "-c", "advice.detachedHead=false", "clone", "--quiet",
+                 "--depth", "1", "--branch", tag, url, str(src)]
+        if subprocess.run(clone).returncode != 0:
+            sys.exit(f"ERROR {addon_id}: could not clone {url} at {tag} (offline? tag not pushed?)")
+        parsed_id, version, root = read_addon_metadata(src)
+        if parsed_id != addon_id:
+            sys.exit(f"ERROR {addon_id}: addon.xml at {tag} has id {parsed_id!r}")
+        if tag != f"v{version}":
+            sys.exit(f"ERROR {addon_id}: tag {tag} but addon.xml version {version!r}")
+        per_addon_dir = SITE_DIR / addon_id
+        per_addon_dir.mkdir(parents=True, exist_ok=True)
+        zip_path = per_addon_dir / f"{addon_id}-{version}.zip"
+        archive = ["git", "-C", str(src), "archive", "--format=zip", f"--prefix={addon_id}/",
+                   "-o", str(zip_path), "HEAD", *paths]
+        if subprocess.run(archive).returncode != 0:
+            sys.exit(f"ERROR {addon_id}: git archive failed at {tag} (paths: {' '.join(paths)})")
+        copy_assets(src, per_addon_dir, root)
+    print(f"  built {zip_path.relative_to(REPO_ROOT)} ({zip_path.stat().st_size} bytes) from {tag}")
+    return root
+
+
 def build_addons_xml(addon_roots: list[ET.Element]) -> bytes:
     """Concatenate each addon's root <addon> element into <addons> wrapper."""
     out = ET.Element("addons")
@@ -148,6 +190,9 @@ def main() -> int:
         copy_assets(addon_dir, per_addon_dir, root)
         print(f"  built {zip_path.relative_to(REPO_ROOT)} ({zip_path.stat().st_size} bytes)")
         roots.append(root)
+
+    for addon_id, url, tag, paths in EXTERNAL_ADDONS:
+        roots.append(build_external_addon(addon_id, url, tag, paths))
 
     addons_xml = build_addons_xml(roots)
     (SITE_DIR / "addons.xml").write_bytes(addons_xml)
