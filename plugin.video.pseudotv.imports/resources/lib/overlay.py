@@ -211,7 +211,10 @@ class Overlay(object):
         
         #channelBug rules
         self.enableChannelBug = SETTINGS.getSettingBool('Enable_ChannelBug')
-        self.forceBugDiffuse  = SETTINGS.getSettingBool('Force_Diffuse')
+        # madteevee (imports fork, imports.74, upstream 4c58e817): named channelBugDiffuse, the name
+        # the ShowChannelBug rule (rules.py) reads and sets; as forceBugDiffuse the rule's first
+        # read raised AttributeError and its colour choice was never used.
+        self.channelBugDiffuse = SETTINGS.getSettingBool('Force_Diffuse')
         self.channelBugColor  = '0x%s'%((SETTINGS.getSetting('ChannelBug_Color') or 'FFFFFFFF'))
         self.channelBugFade   = SETTINGS.getSettingInt('ChannelBug_Transparency')
         
@@ -282,7 +285,7 @@ class Overlay(object):
                     self._addControl(self.channelBug)
                     
                     logo = self.citem.get('logo',(BUILTIN.getInfoLabel('Art(icon)','Player') or LOGO))
-                    if   self.forceBugDiffuse:        self.channelBug.setColorDiffuse(self.channelBugColor)
+                    if   self.channelBugDiffuse:      self.channelBug.setColorDiffuse(self.channelBugColor) # imports.74: renamed (upstream 4c58e817)
                     elif self.resources.isMono(logo): self.channelBug.setColorDiffuse(self.channelBugColor)
                     self.channelBug.setImage(logo)
                     self.channelBug.setAnimations([('Conditional', 'effect=fade start=0 end=100 time=2000 delay=1000 condition=Control.IsVisible(%i) reversible=false'%(self.channelBug.getId())),

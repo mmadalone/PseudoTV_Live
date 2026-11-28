@@ -73,7 +73,8 @@ class Match(object):
             # RunScript(script.globalsearch,movies=true)
             # RunScript(script.globalsearch,tvshows=true&amp;musicvideos=true&amp;songs=true)
             # availableeoptions: movies, tvshows, episodes, musicvideos, artists, albums, songs, livetv, actors, directors
-            BUILTIN.executebuiltin('RunScript(%s)'%('%s,searchstring=%s'%(self.SEARCH_SCRIPT,Gloabls._escapeString('%s,movies=True,episodes=True,tvshows=True,livetv=True'%(Globals._quoteString(title))))))
+            # madteevee (imports fork, imports.74, upstream fa466e3d): Globals, not the typo 'Gloabls' (NameError).
+            BUILTIN.executebuiltin('RunScript(%s)'%('%s,searchstring=%s'%(self.SEARCH_SCRIPT,Globals._escapeString('%s,movies=True,episodes=True,tvshows=True,livetv=True'%(Globals._quoteString(title))))))
  
 
 if __name__ == '__main__': 

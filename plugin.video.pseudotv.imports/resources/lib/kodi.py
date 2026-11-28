@@ -22,12 +22,17 @@ import platform, pyqrcode, threading
 from ast                 import literal_eval
 from uuid                import uuid1, uuid4, UUID
 from variables           import *
-from logger              import log
+from logger              import log, notice as _notice # madteevee (imports fork, imports.74): a line Kodi's log always gets; private name, so globals' star import of kodi doesn't hand notice to every module
 from cache               import Cache, cacheit
 from fileaccess          import FileAccess, FileLock
 from infotagger.listitem import ListItemInfoTag
 from json2html           import Json2Html
 from pool                import poolit, timerit, threadit, debounceit
+
+# madteevee (imports fork, imports.74, upstream 19e3d358 / 6e5a36cf): the longest, in seconds, that
+# Properties.interruptActivity and suspendActivity wait for the lockActivity flag (a Channel
+# Manager preview holds it) before they go on anyway (30 s: upstream's suspendActivity deadline).
+ACTIVITY_WAIT_MAX_SECS = 30
 
 class Settings(object):
     monitor    = MONITOR()
@@ -125,7 +130,14 @@ class Settings(object):
     #SET
     def _setSetting(self, func, key, value):
         try:
-            if str(self.getSetting(key)).lower() != str(value).lower(): func(key, value)
+            # madteevee (imports fork, imports.74): a value is written unless Kodi already holds
+            # exactly it. Only true/false compare without case (Kodi stores a bool as 'true',
+            # setSettingBool passes True). Comparing every value without case dropped a change of
+            # capitals only ('Living room' -> 'Living Room'), while the dashboard said "applied".
+            cur, new = str(self.getSetting(key)), str(value)
+            if cur.lower() in ('true','false') and new.lower() in ('true','false'): same = (cur.lower() == new.lower())
+            else:                                                                     same = (cur == new)
+            if not same: func(key, value)
             self.log(f'[{ADDON_ID}] {func.__name__}, key = {key}, value = {str(value)[:128]}, type = {type(value).__name__}')
         except Exception as e: self.log("_setSetting, failed! %s - key = %s"%(e,key), xbmc.LOGERROR)
             
@@ -545,14 +557,22 @@ class Settings(object):
                
 
     def getFileCRC(self, file):
+        # madteevee (imports fork, imports.74, upstream ce64bafa): the file is read inside
+        # FileAccess.stream, which closes it whatever happens, and the failure line has a
+        # placeholder for each of its two values. Before, the line raised TypeError (one '%s'
+        # for two values) and, when the open itself failed, `finally: fle.close()` raised
+        # NameError: a read error raised into the callers' excepts. Now a read error (for
+        # example a playlist that is not UTF-8: Kodi's File.read decodes strictly) is logged and
+        # counts as "not changed" (False); the channel keeps its current schedule, and its edits
+        # go unnoticed while the error lasts. A missing playlist is not an error here: Kodi's
+        # xbmcvfs.File opens without raising and reads as '', so it still counts as changed on
+        # every pass, as before.
         try:
-            fle = FileAccess.open(file,'r')
-            crc = binascii.crc32(fle.read().encode(DEFAULT_ENCODING))
+            with FileAccess.stream(file,'r') as fle:
+                crc = binascii.crc32(fle.read().encode(DEFAULT_ENCODING))
         except Exception as e:
-            self.log("getFileCRC, failed! %s"%(file,e), xbmc.LOGERROR)
+            self.log("getFileCRC, failed! %s %s"%(file,e), xbmc.LOGERROR)
             return False
-        finally:
-            fle.close()
         # madteevee (imports fork, imports.61): the stored fingerprint is compared by
         # its value only (versioned=False). Before, the add-on version was part of
         # the cache check number, so every update made every playlist look edited
@@ -574,6 +594,13 @@ class Properties(object):
 
     def log(self, msg, level=xbmc.LOGDEBUG):
         log('%s: %s'%(self.__class__.__name__,msg),level)
+
+
+    def notice(self, msg):
+        # madteevee (imports fork, imports.74): a line Kodi's log always gets (logger.notice, as
+        # Service.notice in imports.70). log() drops INFO and WARNING while Debug_Enable is off,
+        # the box's setting, so the activity wait limit would otherwise leave no trace.
+        return _notice('%s: %s'%(self.__class__.__name__,msg))
 
 
     def getInstanceID(self):
@@ -813,14 +840,19 @@ class Properties(object):
 
     @contextmanager
     def lockActivity(self, state=True):
-        try:
-            if not self.isLockActivity():
-                self.setLockActivity(True)
-                try: yield
-                finally: self.setLockActivity(False)
-            else: return
-        except Exception: yield
-            
+        # madteevee (imports fork, imports.74, upstream 6e5a36cf): yields exactly once, whether
+        # or not the flag was already set (the value says whether this call set it), and only the
+        # caller that set the flag clears it. Before, a flag already set ended the generator
+        # without a yield (RuntimeError "generator didn't yield" at the `with`, which also skipped
+        # preemptActivity's restore of the pending flags), and an exception in the body was caught
+        # and yielded a second time. No threading lock: the flag is a Window(10000) property that
+        # the add-on's other interpreters share, which a lock in this one would not cover.
+        acquired = not self.isLockActivity()
+        if acquired: self.setLockActivity(True)
+        try: yield acquired
+        finally:
+            if acquired: self.setLockActivity(False)
+
 
     def setLockActivity(self, state=True): # context state
         return self.setEXTProperty('%s.lockActivity'%(ADDON_ID),state)
@@ -830,8 +862,27 @@ class Properties(object):
         return self.getEXTProperty('%s.lockActivity'%(ADDON_ID),False)
 
 
+    def _waitLockActivity(self, caller, wait=ACTIVITY_WAIT_MAX_SECS):
+        # madteevee (imports fork, imports.74, upstream 19e3d358): interruptActivity's and
+        # suspendActivity's wait for the lockActivity flag, with a limit. Their default wait=-1
+        # waited for ever, so a flag left set (an interpreter that died inside preemptActivity,
+        # its only taker: Channel Manager previews) stalled every channels.json save, the
+        # service's stop and the channel tunes for good. Now at most `wait` seconds
+        # (ACTIVITY_WAIT_MAX_SECS), then one always-written line (notice) and the caller goes on; a flag left set
+        # still costs each of them the full wait until Kodi restarts (nothing else clears it).
+        # Kodi closing ends the wait at once. The
+        # deadline is on time.monotonic(), which a clock step (NTP on this box) does not move.
+        # Each wait is CPU_CYCLE (> 0): Kodi's waitForAbort(0) would wait for ever.
+        deadline = time.monotonic() + max(wait, 0)
+        while not self.monitor.abortRequested() and self.isLockActivity():
+            if time.monotonic() >= deadline:
+                self.notice('%s, activity wait limit: lockActivity still set after %s s; going on'%(caller, wait))
+                break
+            if self.monitor.waitForAbort(CPU_CYCLE): break
+
+
     @contextmanager
-    def interruptActivity(self, wait=-1): #quit background task
+    def interruptActivity(self, wait=ACTIVITY_WAIT_MAX_SECS): #quit background task
         # Reentrancy guard — a thread re-entering interruptActivity would otherwise busy-wait
         # forever on its own per-thread flag below. The set/getProperty path appends thread
         # id via _getKey, so each thread gets its own slot; same thread re-reading reads
@@ -840,9 +891,9 @@ class Properties(object):
         if self.isInterruptActivity():
             yield
             return
-        while not self.monitor.abortRequested() and self.isLockActivity():
-            if wait > 0: wait -= CPU_CYCLE #wait -1 runs indefinitely.
-            if self.monitor.waitForAbort(CPU_CYCLE) or int(wait) == 0: break
+        # madteevee (imports fork, imports.74): `wait` is the most seconds to wait for the
+        # lockActivity flag (_waitLockActivity); -1 no longer means "for ever".
+        self._waitLockActivity('interruptActivity', wait)
         self.setPendingInterrupt(self.setInterruptActivity(True))
         try: yield
         finally:
@@ -866,16 +917,15 @@ class Properties(object):
 
         
     @contextmanager
-    def suspendActivity(self, wait=-1): #pause background task.
+    def suspendActivity(self, wait=ACTIVITY_WAIT_MAX_SECS): #pause background task.
         # Reentrancy guard — same pattern as interruptActivity above. Without this, a
         # thread re-entering suspendActivity busy-waits forever on its own per-thread
         # flag. When already inside, just yield through.
         if self.isSuspendActivity():
             yield
             return
-        while not self.monitor.abortRequested() and self.isLockActivity():
-            if wait > 0: wait -= CPU_CYCLE #wait -1 runs indefinitely.
-            if self.monitor.waitForAbort(CPU_CYCLE) or int(wait) == 0: break
+        # madteevee (imports fork, imports.74): at most `wait` seconds (_waitLockActivity).
+        self._waitLockActivity('suspendActivity', wait)
         self.setPendingSuspend(self.setSuspendActivity(True))
         try: yield
         finally: self.setPendingSuspend(self.setSuspendActivity(False))
@@ -899,10 +949,16 @@ class Properties(object):
 
     @contextmanager
     def legacy(self): #toggle legacy property from older pseudotv project that may still be used by third-party plugins.
-        if not self.isPseudoTVRunning():
-            self.setEXTProperty('PseudoTVRunning',True)
-            try: yield
-            finally: self.setEXTProperty('PseudoTVRunning',False)
+        # madteevee (imports fork, imports.74, upstream 19e3d358): yields exactly once (the value
+        # says whether this call set the flag) and only the caller that set it clears it. Before,
+        # with PseudoTVRunning already set (left on by an interpreter that ended mid-build, or set
+        # by a third-party add-on) it ended without a yield, and Builder.buildChannels raised
+        # RuntimeError "generator didn't yield". No threading lock, as lockActivity.
+        acquired = not self.isPseudoTVRunning()
+        if acquired: self.setEXTProperty('PseudoTVRunning',True)
+        try: yield acquired
+        finally:
+            if acquired: self.setEXTProperty('PseudoTVRunning',False)
 
 
     def isPseudoTVRunning(self):

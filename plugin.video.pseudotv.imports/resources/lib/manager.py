@@ -165,15 +165,15 @@ class Manager(xbmcgui.WindowXMLDialog):
         def __update(item):
             if item.get("number",0) > 0:
                 channelArray[item["number"]-1].update(item) #CUSTOM
-            
-        checksum  = PROPERTIES.getInstanceID()
-        cacheName = 'createChannelList.%s'%(checksum)
-        try:   cacheResponse = list(self.cache.get(cacheName, checksum=checksum))
-        except Exception:cacheResponse = []
-        if not cacheResponse:
-            poolit(__update)(channelList)
-            cacheResponse = self.cache.set(cacheName, channelArray, checksum=checksum, expiration=datetime.timedelta(seconds=5))
-        return cacheResponse
+
+        # madteevee (imports fork, imports.74): the list is filled fresh on every open. It was
+        # kept in the add-on's cache for "5 s" under the Kodi session's InstanceID, and the
+        # memory copy of that cache ignored its expiry (cache._getMEM, fixed in imports.74 too),
+        # so the Manager could open with an older channel list, and saving it wrote that list
+        # back over dashboard changes made since. Filling it is quick, and nothing else read
+        # the cached copy.
+        poolit(__update)(channelList)
+        return channelArray
 
 
     def fillChanList(self, channelList, refresh=False, focus=None, channel=None):
@@ -1096,7 +1096,12 @@ class Manager(xbmcgui.WindowXMLDialog):
                             self.madeChanges = False
                             self.log("saveChanges, backup latest = %s"%(self.backup.backupChannels(CHANNELFLE_LATEST,silent=True)))
                             PROPERTIES.setPropTimer('chkChanged')#refresh channel changed
-                            self.fillChanList(self.newChannels,True,focus=start)
+                            # madteevee (imports fork, imports.74, as upstream's saveChanges): only a
+                            # Manager with a window refills its list. The windowless one ("Add to
+                            # PseudoTV" on a library folder, autotune: start=False) never ran onInit,
+                            # so its chanList is still the ControlList class and the refill raised
+                            # TypeError right after the save, before closeManager could close.
+                            if self.launchManager: self.fillChanList(self.newChannels,True,focus=start)
                         else:
                             # madteevee (imports fork, imports.69): setChannels writes
                             # nothing and returns False when channels.json can't be

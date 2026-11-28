@@ -426,7 +426,9 @@ class ShowChannelBug(BaseRule): #OVERLAY RULES [1-49]
             overlay.channelBugColor    = '0x%s'%(self.optionValues[2])
             overlay.channelBugDiffuse  = self.optionValues[3]
             overlay.channelBugFade     = self.optionValues[4]
-            self.log("runAction, setting enableChannelBug = %s, channelBugColor = %s, channelBugDiffuse = %s"%(overlay.enableChannelBug,(overlay.channelBugX, overlay.channelBugY),overlay.channelBugColor,overlay.channelBugDiffuse,overlay.channelBugFade))
+            # madteevee (imports fork, imports.74, upstream ce64bafa): a placeholder for each of the
+            # five values (there were three: TypeError "not all arguments converted").
+            self.log("runAction, setting enableChannelBug = %s, channelBugPosition = %s, channelBugColor = %s, channelBugDiffuse = %s, channelBugFade = %s"%(overlay.enableChannelBug,(overlay.channelBugX, overlay.channelBugY),overlay.channelBugColor,overlay.channelBugDiffuse,overlay.channelBugFade))
             
         elif actionid == RULES_ACTION_OVERLAY_CLOSE:
             overlay.enableChannelBug   = self.storedValues[0]
@@ -434,7 +436,7 @@ class ShowChannelBug(BaseRule): #OVERLAY RULES [1-49]
             overlay.channelBugColor   = self.storedValues[2]
             overlay.channelBugDiffuse = self.storedValues[3]
             overlay.channelBugFade    = self.storedValues[4]
-            self.log("runAction, restoring enableChannelBug = %s, channelBugColor = %s, channelBugDiffuse = %s"%(overlay.enableChannelBug,(overlay.channelBugX, overlay.channelBugY),overlay.channelBugColor,overlay.channelBugDiffuse,overlay.channelBugFade))
+            self.log("runAction, restoring enableChannelBug = %s, channelBugPosition = %s, channelBugColor = %s, channelBugDiffuse = %s, channelBugFade = %s"%(overlay.enableChannelBug,(overlay.channelBugX, overlay.channelBugY),overlay.channelBugColor,overlay.channelBugDiffuse,overlay.channelBugFade)) # imports.74: five placeholders
         return parameter
 
 
@@ -1136,6 +1138,11 @@ class DurationOptions(BaseRule): #PRE-BUILD RULES [500-599]
         if optionindex == 0:
             self.onActionSelect(optionindex, LANGUAGE(30049))
             self.validateRange(optionindex, 0, 1, 0)
+        elif optionindex == 2:
+            # madteevee (imports fork, imports.74, upstream 6e5a36cf): the shortest length (Seek
+            # Tolerance, seconds) is picked from its list (selectBoxOptions[2]). It was toggled like
+            # option 1's true/false, which stored False (or True) where a number belongs.
+            self.onActionSelect(optionindex, self.optionLabels[optionindex])
         else:
             self.onActionToggleBool(optionindex)
         return self.optionValues[optionindex]
@@ -1402,6 +1409,16 @@ class SeasonalRule(BaseRule): #PARSING RULES [800-999]
 
 
 class HandleMethodOrder(BaseRule):
+    # madteevee (imports fork, imports.74, upstream ce64bafa): Kodi's sort methods and orders, looked
+    # up once per interpreter. RulesList builds every rule on each channel tune, and rule objects are
+    # re-created for every dispatch (copy()), so each tune made 2-6 cache.db reads for this rule
+    # (getEnums -> cacheJSON). Only a non-empty answer is kept, so a failed first lookup is tried
+    # again; callers get a copy, so no rule can change the shared list. Kodi's lists change only
+    # with a new Kodi build, which needs a Kodi restart (a new interpreter) anyway. No lock: two
+    # threads that both miss store the same answer.
+    _sortMethods = None
+    _sortOrders  = None
+
     def __init__(self):
         self.myId               = 950
         self.name               = LANGUAGE(32232)
@@ -1427,11 +1444,19 @@ class HandleMethodOrder(BaseRule):
 
 
     def getSort(self):
-        return JSONRPC().getEnums("List.Sort",type="method")
+        if not HandleMethodOrder._sortMethods: # imports.74: memo (class comment)
+            found = JSONRPC().getEnums("List.Sort",type="method")
+            if found: HandleMethodOrder._sortMethods = list(found)
+            else:     return found
+        return list(HandleMethodOrder._sortMethods)
 
 
     def getOrder(self):
-        return JSONRPC().getEnums("List.Sort",type="order")
+        if not HandleMethodOrder._sortOrders: # imports.74: memo (class comment)
+            found = JSONRPC().getEnums("List.Sort",type="order")
+            if found: HandleMethodOrder._sortOrders = list(found)
+            else:     return found
+        return list(HandleMethodOrder._sortOrders)
 
 
     def onAction(self, optionindex):

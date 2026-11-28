@@ -147,7 +147,8 @@ class Utilities(object):
     def _runIOBench():
         with BUILTIN.busy_dialog():
             if SETTINGS.hasAddon('script.io.benchmark', notify=True):
-                return BUILTIN.executebuiltin('RunScript(script.io.benchmark,%s)'%(Gloabls._escapeString(f'path={USER_LOC}')))
+                # madteevee (imports fork, imports.74, upstream fa466e3d): Globals, not the typo 'Gloabls' (NameError).
+                return BUILTIN.executebuiltin('RunScript(script.io.benchmark,%s)'%(Globals._escapeString(f'path={USER_LOC}')))
         
     @staticmethod
     def _runLogger():

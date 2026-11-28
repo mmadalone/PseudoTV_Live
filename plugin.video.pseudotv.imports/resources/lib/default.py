@@ -46,8 +46,12 @@ if __name__ == '__main__':
             
             if sysInfo.get('mode') is None:
                 xbmcplugin.setResolvedUrl(int(sys.argv[1]), False, xbmcgui.ListItem())
-                if Globals._getProperty('has.Channels') == "true": Globals._openGuide()
-                else:                                              Globals._openSettings()
+                # madteevee (imports fork, imports.74, upstream 7704c63d): the guide opens when the
+                # add-on has channels or Kodi's PVR has TV channels; otherwise Settings. The flag is
+                # stored as str(True) = 'True' (Properties.setHasChannels), so `== "true"` never
+                # matched and the add-on always opened Settings. Upstream's fallback is the PVR check.
+                if str(Globals._getProperty('has.Channels')).lower() == 'true' or Globals._getInfoBool('HasTVChannels','Pvr'): Globals._openGuide()
+                else:                                                                                                         Globals._openSettings()
             else:
                 # v.33: live tunes from iptvsimple arrive with the main M3U URL
                 # form: vid={catchup-id}&start={utc}&duration={duration}&stop=

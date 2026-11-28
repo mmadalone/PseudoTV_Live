@@ -21,6 +21,7 @@
 import copy
 
 from globals    import *
+from logger     import notice # madteevee (imports fork, imports.74): a line Kodi's log always gets
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
 from channels   import Channels
 from xmltvs     import XMLTVS
@@ -35,6 +36,15 @@ from seasonal   import Seasonal
 # imports.59 (S16): longest a non-preview build waits for a running import
 # sync before loading the guide files (Builder._waitForImportsSync).
 IMPORTS_SYNC_WAIT_MAX_SECS = 300
+
+
+def _seasonEpisode(value):
+    # madteevee (imports fork, imports.74, upstream 5e7a69da / 55418bc9): a library item's season or episode
+    # number as an int, 0 when it is missing or not a number ('', None, 'abc'). Builder.buildFiles
+    # read them with a bare int(), and one odd item (a plugin or file listing without numbers)
+    # raised ValueError/TypeError, which ended the whole channel's build.
+    try: return int(value)
+    except (TypeError, ValueError): return 0
 
 class Service(object):
     from jsonrpc import JSONRPC
@@ -146,6 +156,13 @@ class Builder(object):
 
     def log(self, msg, level=xbmc.LOGDEBUG):
         return log('%s: %s'%(self.__class__.__name__,msg),level)
+
+
+    def notice(self, msg):
+        # madteevee (imports fork, imports.74): a line Kodi's log always gets (logger.notice, as
+        # Service.notice in imports.70), for the skipped-build line: log() drops INFO while
+        # Debug_Enable is off, the box's setting.
+        return notice('%s: %s'%(self.__class__.__name__,msg))
 
 
     def _snapshotChannel(self, citem):
@@ -773,6 +790,13 @@ class Builder(object):
                     # DialogProgressBG opened at function entry) is closed in
                     # the finally below — no separate closing toast needed.
                     # The dialog disappearing IS the "Complete" indicator.
+          elif not preview:
+            # madteevee (imports fork, imports.74): a build skipped because another build holds
+            # the 'Builder.buildChannels' flag left no trace. One always-written line now (notice:
+            # debug logging is off on the box); nothing else changes
+            # here (it still returns None and is not re-queued: waiting for the running build
+            # belongs with the review of the flags the build and the import sync share).
+            self.notice('buildChannels, build skipped: another build is running (flag held)')
         finally:
             # Always close the persistent build_progress dialog, regardless of
             # which exit path the function takes (normal completion, exception
@@ -1023,8 +1047,8 @@ class Builder(object):
                 title   = (item.get("title")     or item.get("label") or dirItem.get('label') or '')
                 tvtitle = (item.get("showtitle") or item.get("label") or dirItem.get('label') or '')
                 if (item['type'].startswith(tuple(TV_TYPES)) or item.get("showtitle")):# This is a TV show
-                    season  = int(item.get("season","0"))
-                    episode = int(item.get("episode","0"))
+                    season  = _seasonEpisode(item.get("season","0"))   # imports.74: '' / None / text -> 0
+                    episode = _seasonEpisode(item.get("episode","0"))
                     if not file.startswith(tuple(VFS_TYPES)) and not self.incExtras and (season == 0 or episode == 0):
                         self.pErrors.append('%s Extras'%(LANGUAGE(32027)))
                         self.log("[%s] buildFiles, IDX = %s skipping extras! file = %s"%(citem['id'],idx,file),xbmc.LOGINFO)
@@ -1041,8 +1065,12 @@ class Builder(object):
                     item["episodelabel"] = item.get("tagline","")
                     item["showlabel"]    = '%s%s'%(item.get("title",""), ' - %s'%(item['episodelabel']) if item['episodelabel'] else '')
                 
-                if not label:  
-                    self.pErrors.append(LANGUAGE(32018)(LANGUAGE(30188)))
+                if not label:
+                    # madteevee (imports fork, imports.74, upstream e4062b16): #32018 is the text
+                    # "No %s found...", to be filled in; it was called like a function (TypeError:
+                    # 'str' object is not callable), which ended the channel's build at the first
+                    # item without a title. Upstream's .format() fits its own changed string.
+                    self.pErrors.append(LANGUAGE(32018) % (LANGUAGE(30188)))
                     continue
                     
                 dur = self.jsonRPC.getDuration(file, item, self.accurateDuration, self.saveDuration)
@@ -1069,8 +1097,8 @@ class Builder(object):
                     item.get('art',{})['icon'] = citem['logo']
                         
                     if item.get('trailer'): self.setTrailers(item)
-                    if sort.get("method","") == 'episode' and (int(item.get("season","0")) + int(item.get("episode","0"))) > 0: 
-                        seasoneplist.append([int(item.get("season","0")), int(item.get("episode","0")), item])
+                    if sort.get("method","") == 'episode' and (_seasonEpisode(item.get("season","0")) + _seasonEpisode(item.get("episode","0"))) > 0: # imports.74
+                        seasoneplist.append([_seasonEpisode(item.get("season","0")), _seasonEpisode(item.get("episode","0")), item])
                     else: 
                         fileList.append(item)
                 else: 

@@ -438,19 +438,22 @@ def test_the_addons_settings_are_written_only_through_the_wrapper():
 
 
 def test_the_wrapper_compares_before_it_saves(denv):
-    """G6. kodi.py Settings over Kodi's settings: the same value (in any case) saves nothing, a new value
-    saves once; the typed setters too."""
+    """G6. kodi.py Settings over Kodi's settings: the same value saves nothing, a new value saves once;
+    the typed setters too. imports.74: only true/false compare without case; a text changed in its
+    capitals only is a new value (it was dropped while the dashboard said "applied")."""
     settings, reg = denv.settings, denv.reg
     reg.disk['ZeroConf_Status'] = ONLINE
     settings.setSetting('ZeroConf_Status', ONLINE)
-    settings.setSetting('ZeroConf_Status', ONLINE.upper())
     settings.setSettingBool('Enable_Executor', False)
+    settings.setSetting('Enable_Executor', 'FALSE')
     settings.setSettingInt('RPC_Wait', 120)
     assert reg.saves == []
+    settings.setSetting('ZeroConf_Status', ONLINE.upper())
     settings.setSetting('ZeroConf_Status', OFFLINE)
     settings.setSettingBool('Enable_Executor', True)
     settings.setSettingInt('RPC_Wait', 121)
-    assert [changed for _writer, changed in reg.saves] == [['ZeroConf_Status'], ['Enable_Executor'], ['RPC_Wait']]
+    assert [changed for _writer, changed in reg.saves] == [['ZeroConf_Status'], ['ZeroConf_Status'], ['Enable_Executor'],
+                                                           ['RPC_Wait']]
 
 
 # === the service's channel list ==========================================================================

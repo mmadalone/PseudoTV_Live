@@ -56,7 +56,9 @@ def _add(sysARG, listitem: dict={}):
                     citem['favorite'] = True
                     citem['changed']  = True
                     citem['radio']    = True if path.startswith('musicdb://') else False
-                    manager._addChannels(citem['number'], citem)
+                    # madteevee (imports fork, imports.74, upstream e4062b16): _addChannels takes a
+                    # LIST of channels and pops them one by one; the bare dict raised KeyError(0).
+                    manager._addChannels(citem['number'], [citem])
                     manager.closeManager()
                 del manager
                 PROPERTIES.setPropTimer('chkChanged')#refresh channel changed

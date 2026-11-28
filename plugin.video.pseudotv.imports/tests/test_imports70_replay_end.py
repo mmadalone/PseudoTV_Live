@@ -1912,19 +1912,46 @@ def test_the_rig_logs_at_kodis_levels(rig):
     assert rig.kodi_log[0][1] == FakeXbmc.LOGERROR == 3
 
 
+# imports.74: the two always-on lines outside services.py (see A12 below): the module's logger import,
+# then (class, method, call) for the wrapper and the one line each.
+IMPORTS74_NOTICES = {
+    'kodi.py': (['from logger import log, notice as _notice'],
+                [('Properties', 'notice', "_notice('%s: %s' % (self.__class__.__name__, msg))"),
+                 ('Properties', '_waitLockActivity',
+                  "self.notice('%s, activity wait limit: lockActivity still set after %s s; going on' % (caller, wait))")]),
+    'builder.py': (['from logger import notice'],
+                   [('Builder', 'notice', "notice('%s: %s' % (self.__class__.__name__, msg))"),
+                    ('Builder', 'buildChannels', "self.notice('buildChannels, build skipped: another build is running (flag held)')")]),
+}
+
+
 def test_only_the_watcher_writes_always_on_lines():
     """A12. logger.notice has one caller in the add-on, Player.notice, and Player.notice only the
     watcher's methods. Its lines carry ids, seconds and times only: no exception text (an error is
     an ERROR line through log), no title, label, plot, file or path. imports.71 (a deliberate edit, the
     fix stage of its review): one more caller, Service._kodiRestart, one line per pause reason that
     carries the reason word alone ('restore' or 'folder'), so a service paused until a Kodi restart
-    shows in a log written without the add-on's debug logging."""
+    shows in a log written without the add-on's debug logging. imports.74 (a deliberate edit, the
+    user's decision after its review): two more always-on lines outside services.py, one fixed text
+    each, through a class notice wrapper like Player.notice: Properties._waitLockActivity's 'activity
+    wait limit' (kodi.py, the caller's name and the seconds only; kodi.py imports it as _notice so
+    globals' star import does not hand notice to every module) and Builder.buildChannels' 'build
+    skipped: another build is running (flag held)' (builder.py, no variable at all)."""
     owner = _owner_map()
     lib = os.path.join(ADDON, 'resources', 'lib')
     for name in sorted(os.listdir(lib)):
         if not name.endswith('.py') or name == 'services.py': continue
         with open(os.path.join(lib, name), encoding='utf-8') as fh: text = fh.read()
         tree = ast.parse(text)
+        if name in IMPORTS74_NOTICES:
+            imports, lines = IMPORTS74_NOTICES[name]
+            assert [ast.unparse(n) for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == 'logger'] == imports, name
+            got = sorted((c.name, m.name, ast.unparse(call)) for c in tree.body if isinstance(c, ast.ClassDef)
+                         for m in c.body if isinstance(m, ast.FunctionDef)
+                         for call in ast.walk(m) if isinstance(call, ast.Call) and ast.unparse(call.func).endswith('notice'))
+            assert got == sorted(lines), (name, got)
+            assert len([c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func).endswith('notice')]) == 2, name
+            continue
         assert not [c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func).endswith('notice')], name
         assert name == 'logger.py' or 'import notice' not in text, name
     calls = [c for c in ast.walk(S_TREE) if isinstance(c, ast.Call)]

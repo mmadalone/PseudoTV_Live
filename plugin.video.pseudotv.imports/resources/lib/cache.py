@@ -222,7 +222,12 @@ class _Cache(object):
         result = None
         try: 
             cachedata = FileAccess._decodeString(Globals._getProperty('%s.%s'%(ADDON_ID,endpoint)))
-            if cachedata[0] > cur_time and not checksum or checksum == cachedata[2]: result = cachedata[1]
+            # madteevee (imports fork, imports.74, upstream 865d301a): the expiry is checked first,
+            # then the check number: the same rule as _getDB. The line read
+            # `fresh and not checksum or checksum == cached`, which Python groups as
+            # `(fresh and not checksum) or match`, so an entry whose check number matched came
+            # back however old it was, until the hourly cleanup cleared its copy.
+            if cachedata[0] > cur_time and (not checksum or checksum == cachedata[2]): result = cachedata[1]
         except Exception as e: pass
         return result
 
@@ -283,8 +288,10 @@ class _Cache(object):
         # busy spinner when a channel tune's import triggered it. Now: one
         # SELECT of the expired ids (their mem-cache property mirrors still
         # need clearing), one set-based DELETE, VACUUM. Fresh entries keep
-        # their warm mem-cache mirrors — _getMEM self-expires them — where
-        # the old loop wiped every row's property.
+        # their warm mem-cache mirrors, where the old loop wiped every row's
+        # property: _getMEM checks each mirror's own expiry (imports.74; before,
+        # a mirror whose check number matched came back however old it was),
+        # so a mirror kept here is never served after it expires.
         # lastexecuted is stamped ONLY on success: the old code stamped it
         # even when the pass was aborted mid-loop (user cancelling the
         # spinner killed the invoker but the stamp still landed), so expired
@@ -413,9 +420,11 @@ class _Cache(object):
         # script.module.simplecache meaning of an empty checksum), so the entry is
         # not invalidated by an add-on update; expiry still applies. Used only for
         # the playlist fingerprint (Settings.getFileCRC) and the playlist position
-        # (JSONRPC.autoPagination), both on the database-only cache instance: the
-        # memory cache's _getMEM returns expired entries whenever both check
-        # numbers are 0.
+        # (JSONRPC.autoPagination), and since imports.74 for the stored lengths
+        # (JSONRPC._setRuntime/_getRuntime/_setDuration/_getDuration), all on the
+        # database-only cache instance. imports.74: the memory cache's _getMEM
+        # honours the expiry with a check number of 0 too, as _getDB does (before,
+        # it returned such an entry however old it was).
         if not versioned: return 0
         if not stringinput and not self.global_checksum: return 0
         if self.global_checksum: combined = "%s-%s" % (self.global_checksum, stringinput)

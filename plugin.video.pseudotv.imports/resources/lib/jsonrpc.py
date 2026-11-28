@@ -20,6 +20,10 @@
 from globals     import *
 from videoparser import VideoParser
 
+# madteevee (imports fork, imports.74, upstream 0a189e3f): the longest an error answer from Kodi
+# is kept by JSONRPC.cacheJSON (upstream's value; its own check never sees an error, see there).
+ERROR_CACHE_LIFE = datetime.timedelta(minutes=5)
+
 class Service(object):
     player  = PLAYER()
     monitor = MONITOR()
@@ -104,22 +108,35 @@ class JSONRPC(object):
         cacheResponse = self.cache.get(cacheName, checksum=checksum)
         if not cacheResponse:
             cacheResponse = self.sendJSON(param)
-            if cacheResponse.get('result',{}): self.cache.set(cacheName, cacheResponse, checksum=checksum, expiration=life)
+            result = cacheResponse.get('result',{})
+            # madteevee (imports fork, imports.74, upstream 0a189e3f's intent): sendJSON moves a Kodi
+            # error INTO result (result = {'error': ...}), so the check below saw a non-empty result
+            # and kept the error for the caller's whole life (stream details: days; a directory
+            # listing: 15 min; Kodi's type lists: 28 days). An error is now kept at most
+            # ERROR_CACHE_LIFE. Upstream added this limit for a reply without any result, which
+            # its own sendJSON (the same move) never produces.
+            if isinstance(result, dict) and 'error' in result: self.cache.set(cacheName, cacheResponse, checksum=checksum, expiration=min(life, ERROR_CACHE_LIFE))
+            elif result:                                       self.cache.set(cacheName, cacheResponse, checksum=checksum, expiration=life)
         return cacheResponse
 
 
     def walkFileDirectory(self, path, media='video', depth=SETTINGS.getSettingInt('Recursive_Depth'), chkDuration=False, retItem=False, checksum=ADDON_VERSION, expiration=datetime.timedelta(minutes=15)):
-        def __chkitem(path, f):
+        # madteevee (imports fork, imports.74, upstream 8841dbc9): __chkitem takes the item it
+        # measures. It was defined as __chkitem(path, f) but called __chkitem(item), a TypeError
+        # at a folder's first file (Fillers: pre-rolls, post-rolls, bumpers from a folder). A file
+        # is skipped for a length of 0 only when lengths are checked (chkDuration); without the
+        # check, item['duration'] could be missing (KeyError), and the file is kept.
+        def __chkitem(item):
             if chkDuration:
                 item['duration'] = self.getDuration(item.get('file'),item, accurate=bool(SETTINGS.getSettingInt('Duration_Type')))
-            
+
         walk = {}
         self.log('walkFileDirectory, walking %s, depth = %s'%(path,depth))
         items, limits, errors = self.getDirectory({"directory":path,"media":media},True,checksum,expiration)
         for idx, item in enumerate(items):
             if item.get('filetype') == 'file':
                 __chkitem(item)
-                if item['duration'] == 0: continue
+                if chkDuration and item['duration'] == 0: continue
                 walk.setdefault(path,[]).append(item if retItem else item.get('file'))
             elif item.get('filetype') == 'directory' and depth > 0:
                 depth -= 1
@@ -490,26 +507,32 @@ class JSONRPC(object):
     # caches (getRuntime.* / getDuration.*) exactly as before. The `save` arguments
     # below are kept so existing callers still work; they are accepted and ignored.
     # Duration_Type is now read when called (the old defaults froze it at service start).
+    # madteevee (imports fork, imports.74): the four below store and read the lengths without
+    # the add-on version (versioned=False, as imports.61 did for the playlist fingerprint), so
+    # an update no longer throws every measured length away. The key already names the file
+    # (md5 of its path) and the 28-day expiry still applies. Lengths stored by earlier versions
+    # are found at once: a check number of 0 skips the compare in _Cache._getDB. If a later fix
+    # to the length reader needs fresh measurements, rename these keys (FORK_NOTES).
     def _setRuntime(self, item=None, runtime=0, save=None): #set runtime collected by player, accurate meta. (save: ignored, imports.60)
         if item is None: item = {}
         runtime = round(runtime)
-        self.cache.set('getRuntime.%s'%(FileAccess._getMD5(item.get('file'))), runtime, checksum=FileAccess._getMD5(item.get('file')), expiration=datetime.timedelta(days=28))
+        self.cache.set('getRuntime.%s'%(FileAccess._getMD5(item.get('file'))), runtime, checksum=FileAccess._getMD5(item.get('file')), expiration=datetime.timedelta(days=28), versioned=False)
 
 
     def _getRuntime(self, item=None): #get runtime collected by player, else less accurate provider meta
         if item is None: item = {}
-        runtime = self.cache.get('getRuntime.%s'%(FileAccess._getMD5(item.get('file'))), checksum=FileAccess._getMD5(item.get('file')))
+        runtime = self.cache.get('getRuntime.%s'%(FileAccess._getMD5(item.get('file'))), checksum=FileAccess._getMD5(item.get('file')), versioned=False)
         return round(runtime or item.get('resume',{}).get('total') or item.get('runtime') or item.get('duration') or (item.get('streamdetails',{}).get('video',[]) or [{}])[0].get('duration') or 0)
 
 
     def _setDuration(self, path, item=None, duration=0, save=None):#set VideoParser cache (item, save: ignored, imports.60)
         duration = round(duration)
-        self.cache.set('getDuration.%s'%(FileAccess._getMD5(path)), duration, checksum=FileAccess._getMD5(path), expiration=datetime.timedelta(days=28))
+        self.cache.set('getDuration.%s'%(FileAccess._getMD5(path)), duration, checksum=FileAccess._getMD5(path), expiration=datetime.timedelta(days=28), versioned=False)
         return duration
 
 
     def _getDuration(self, path): #get VideoParser cache
-        return round(self.cache.get('getDuration.%s'%(FileAccess._getMD5(path)), checksum=FileAccess._getMD5(path)) or self._getRuntime({'file':path}))
+        return round(self.cache.get('getDuration.%s'%(FileAccess._getMD5(path)), checksum=FileAccess._getMD5(path), versioned=False) or self._getRuntime({'file':path}))
 
 
     def getDuration(self, path, item=None, accurate=None, save=None): # save: ignored, imports.60

@@ -8,7 +8,8 @@ the Builder wiped and rebuilt all of them and restarted each playlist from its
 first episode. Both memories are now stored without a check number
 (versioned=False) and compared by value; everything else stays tied to the
 version on purpose (the changelog-once flag, the saved job queues that
-imports.60 relies on being dropped, measured lengths, JSON-RPC results).
+imports.60 relies on being dropped, JSON-RPC results). imports.74: the measured
+lengths are stored without a check number too (test_imports74_rpc_cache.py).
 
 These tests run the real cache code on a throwaway sqlite file and simulate an
 update by changing _Cache.global_checksum, as the real cache sees it.
@@ -220,14 +221,14 @@ def test_version_tied_entries_still_reset_on_update(db, crc, rpc):
     settings.setCacheSetting('lastVersion', V60, checksum=V60)          # tasks.py: changelog shown once per version
     settings.setCacheSetting('jsonQue', ['queued request'])             # services.py: dropped on update (imports.60)
     md5 = FileAccess._getMD5('/media/film.mkv')
-    rpc.cache.set('getDuration.%s' % md5, 4763, checksum=md5)          # jsonrpc._setDuration: re-measured after update
+    rpc.cache.set('getDuration.%s' % md5, 4763, checksum=md5)          # a version-tied entry (jsonrpc._setDuration's until imports.74)
     db.update(V61)
     assert settings.getCacheSetting('lastVersion', checksum=V61) is None
     assert settings.getCacheSetting('jsonQue') is None
     assert rpc.cache.get('getDuration.%s' % md5, checksum=md5) is None
 
 
-# --- only the two intended memories are version-free --------------------------------------
+# --- only the intended memories are version-free (imports.74: the four length calls too) ---
 
 # Positional slot of `versioned` in each cache entry point (self excluded).
 VERSIONED_SLOT = {'getCacheSetting': 3, 'setCacheSetting': 4, 'get': 2, 'set': 4}
@@ -263,13 +264,19 @@ def _versioned_calls():
     return sorted(set(found))
 
 
-def test_only_the_fingerprint_and_the_playlist_position_are_version_free():
-    assert _versioned_calls() == [('jsonrpc.py', 'autoPagination', 'versioned=False'),
+def test_only_the_fingerprint_the_playlist_position_and_the_lengths_are_version_free():
+    # imports.74: the measured lengths (_setRuntime/_getRuntime/_setDuration/_getDuration) joined.
+    assert _versioned_calls() == [('jsonrpc.py', '_getDuration', 'versioned=False'),
+                                  ('jsonrpc.py', '_getRuntime', 'versioned=False'),
+                                  ('jsonrpc.py', '_setDuration', 'versioned=False'),
+                                  ('jsonrpc.py', '_setRuntime', 'versioned=False'),
+                                  ('jsonrpc.py', 'autoPagination', 'versioned=False'),
                                   ('kodi.py', 'getFileCRC', 'versioned=False')]
 
 
 def test_both_use_the_database_only_cache_instance():
-    """The memory cache (_getMEM) returns expired entries when both check numbers are 0."""
+    """All of them are on the database-only instance (until imports.74 the memory cache's _getMEM
+    returned expired entries when both check numbers were 0)."""
     kodi_src = open(os.path.join(LIB, 'kodi.py'), encoding='utf-8').read()
     rpc_src  = open(os.path.join(LIB, 'jsonrpc.py'), encoding='utf-8').read()
     assert '    cacheDB    = Cache()\n' in kodi_src

@@ -31,8 +31,9 @@ PATH = '/mnt/x/Film (1972)/Film (1972).mkv'
 
 class _Cache(object):
     def __init__(self): self.d = {}
-    def get(self, name, checksum=None): return self.d.get(name)
-    def set(self, name, value, checksum=None, expiration=None):
+    # imports.74: `versioned`, as the real Cache.get/set take it (the length calls pass versioned=False).
+    def get(self, name, checksum=None, versioned=True): return self.d.get(name)
+    def set(self, name, value, checksum=None, expiration=None, versioned=True):
         self.d[name] = value
         return value
 
