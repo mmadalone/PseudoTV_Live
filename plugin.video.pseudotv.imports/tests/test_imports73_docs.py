@@ -45,6 +45,14 @@ def _news():
     return _addon().find('.//news').text
 
 
+def _news_block():
+    """imports.73's block of the news, its header line included. imports.74 (a deliberate edit): it no longer leads
+    the news, so it is cut between its own header and imports.72's."""
+    news = _news()
+    start = news.index('v%s\n' % VERSION)
+    return news[start:news.index('v0.8.0+imports.72\n', start)]
+
+
 def _entry():
     """The imports.73 changelog entry, the pop-up part and the engineering notes."""
     text = _read(ADDON, 'changelog.txt')
@@ -63,26 +71,31 @@ def _section():
 
 
 def test_one_version_everywhere():
-    assert _addon().get('version') == VERSION
-    assert _news().startswith('v%s\n' % VERSION)
-    assert changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt')).startswith('v.%s\n' % VERSION)
+    # imports.74 (a deliberate edit): imports.73 is no longer the newest release. Its entry and its news block are
+    # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    version = _addon().get('version')
+    assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 73
+    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    text = _read(ADDON, 'changelog.txt')
+    assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     """Kodi shows at most 1,500 characters: imports.73's block leads (the pop-up's words), imports.72's and imports.71's
-    follow."""
+    follow. imports.74 (a deliberate edit): imports.74's block leads now, imports.73's (unchanged) and imports.72's
+    follow, imports.71's left the news."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.73', 'v0.8.0+imports.72', 'v0.8.0+imports.71']
-    assert news.split('v0.8.0+imports.72\n', 1)[0] == 'v%s\n- Fixed: %s\n' % (VERSION, POPUP)
+        'v0.8.0+imports.74', 'v0.8.0+imports.73', 'v0.8.0+imports.72']
+    assert _news_block() == 'v%s\n- Fixed: %s\n' % (VERSION, POPUP)
 
 
 def test_the_pop_up_says_what_you_will_notice():
     """The plan's words, above the engineering notes; within the pop-up's limit (test_imports55 holds it at 2,500);
-    no code words."""
-    popup = changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt'))
-    assert popup == 'v.%s\n- Fixed: %s' % (VERSION, POPUP)
+    no code words. imports.74 (a deliberate edit): the pop-up part of imports.73's entry, no longer the newest."""
+    popup = _entry().split('--- engineering notes ---', 1)[0]
+    assert popup == 'v.%s\n- Fixed: %s\n' % (VERSION, POPUP)
     assert len(popup) < 2500 and popup.count('\nv.') == 0
     for words in ('about 50 MB more memory every day', 'about 24,000 a day', 'never threw them away',
                   'Nothing else changes', 'comes back when Kodi restarts'):
@@ -172,7 +185,8 @@ def marked_lines(text, marker='imports.73'):
 def release_texts():
     """{name: text} of what imports.73 wrote: its news block, its changelog entry, its FORK_NOTES section, its test
     files and its lines in cqueue.py (each comment run naming the release, with the line after it)."""
-    texts = {'news': _news().split('v0.8.0+imports.72\n', 1)[0], 'changelog': _entry(), 'FORK_NOTES': _section()}
+    # imports.74 (a deliberate edit): imports.73's news block only (imports.74's leads the news now)
+    texts = {'news': _news_block(), 'changelog': _entry(), 'FORK_NOTES': _section()}
     for name in sorted(os.listdir(HERE)):
         if name.startswith('test_imports73_') and name.endswith('.py'): texts[name] = _read(HERE, name)
     for at, text in marked_lines(_read(LIB, 'cqueue.py')).items(): texts['cqueue.py:%d' % at] = text

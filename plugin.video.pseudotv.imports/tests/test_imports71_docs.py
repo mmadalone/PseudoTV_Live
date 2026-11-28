@@ -57,9 +57,11 @@ def _section():
 def test_one_version_everywhere():
     # imports.72 (a deliberate edit): imports.71 is no longer the newest release. Its entry and its news block are
     # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    # imports.74 (a deliberate edit): imports.71's block left the news (Kodi's 1,500 characters); its changelog entry
+    # keeps saying it.
     version = _addon().get('version')
     assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 71
-    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    assert 'v%s\n' % VERSION not in _news()
     text = _read(ADDON, 'changelog.txt')
     assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
@@ -67,12 +69,13 @@ def test_one_version_everywhere():
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     """V1. Kodi shows at most 1,500 characters. imports.72 (a deliberate edit): imports.72's block leads, the imports.71
     block follows, imports.70's left the news. imports.73 (a deliberate edit): imports.73's block leads, then
-    imports.72's, then imports.71's."""
+    imports.72's, then imports.71's. imports.74 (a deliberate edit): imports.74's block leads, then imports.73's and
+    imports.72's; imports.71's left the news, so its words are read from the pop-up part of its changelog entry."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.73', 'v0.8.0+imports.72', 'v0.8.0+imports.71']
-    block = news.split('v0.8.0+imports.71\n', 1)[1]
+        'v0.8.0+imports.74', 'v0.8.0+imports.73', 'v0.8.0+imports.72']
+    block = _entry().split('--- engineering notes ---', 1)[0]
     for words in ('no longer stops by itself', 'Listening', 'Force background service to reload', 'restart Kodi'):
         assert words in block, words
 
@@ -99,9 +102,10 @@ def test_no_reminder_line_is_promised():
     and the FORK_NOTES section only to say there are none ('no reminder lines'), and the FORK_NOTES
     Decisions bullet says so."""
     # imports.72 (a deliberate edit): imports.71's pop-up part and news block, no longer the newest
+    # imports.74 (a deliberate edit): imports.71's block left the news; the pop-up part is what is left to read
     popup = _entry().split('--- engineering notes ---', 1)[0]
-    for name, text in (('pop-up', popup), ('news', _news().split('v0.8.0+imports.71\n', 1)[1])):
-        assert 'reminder' not in text.lower() and 'every 10 minutes' not in text, name
+    assert 'v0.8.0+imports.71' not in _news()
+    assert 'reminder' not in popup.lower() and 'every 10 minutes' not in popup
     notes = _entry().split('--- engineering notes ---\n', 1)[1]
     for name, text in (('engineering notes', notes), ('FORK_NOTES', _section())):
         lowered = text.lower()

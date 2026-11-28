@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.73" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.74" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -81,13 +81,17 @@
         <source>https://github.com/PseudoTV/PseudoTV_Live</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
         <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-        <news>v0.8.0+imports.73
+        <news>v0.8.0+imports.74
+- Fixed: the Channel Manager in Kodi opens with your current channels. It could open with an older list, and saving it could undo changes made since in the web dashboard.
+- Fixed: "Add to Recordings", "Remove Recording" and "Add to PseudoTV Live" on a library folder now work.
+- Fixed: when Kodi briefly answers with an error, the add-on forgets it within 5 minutes instead of keeping it for days. No endless waits: if a "busy" mark is left on, saving and changing channels go ahead after 30 seconds.
+- Fixed: programme lengths are kept when the add-on is updated, no longer measured all over again.
+- Changed: opening the add-on from Kodi's add-ons menu shows the TV guide (Settings when there are no channels).
+- Fixed: a setting changed only in capital letters is saved. About ten hidden crashes are fixed too.
+v0.8.0+imports.73
 - Fixed: Kodi no longer uses about 50 MB more memory every day while this add-on runs. Its background service kept a small note for each job it ran, about 24,000 a day, and never threw them away. Nothing else changes; memory already in use comes back when Kodi restarts.
 v0.8.0+imports.72
-- Fixed: the Up next card, and the card shown in a show's last seconds, always show both lines, "You're Watching: ..." and "Next @ time: ...". A long first line no longer pushes the "Next" line out of the card: a line too long for the card now ends with "...".
-v0.8.0+imports.71
-- Fixed: the background service no longer stops by itself while the add-on's settings are being saved (three times since June). If one round of its work fails, Kodi's log gets the error once and the service carries on.
-- Changed: the add-on no longer saves its settings every few minutes; "ZeroConf Status" shows Online or Offline, no longer "Listening". "Force background service to reload" restarts the service once. After restoring a channel backup or moving the data folder, the add-on asks you to restart Kodi and waits.</news>
+- Fixed: the Up next card, and the card shown in a show's last seconds, always show both lines, "You're Watching: ..." and "Next @ time: ...". A long first line no longer pushes the "Next" line out of the card: a line too long for the card now ends with "...".</news>
         <reuselanguageinvoker>true</reuselanguageinvoker>
         <assets>
             <icon>resources/images/icon.png</icon>

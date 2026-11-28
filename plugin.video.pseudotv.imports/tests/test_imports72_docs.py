@@ -67,11 +67,13 @@ def test_one_version_everywhere():
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     """Kodi shows at most 1,500 characters: imports.72's block leads, imports.71's follows, imports.70's left.
-    imports.73 (a deliberate edit): imports.73's block leads now, imports.72's and imports.71's follow."""
+    imports.73 (a deliberate edit): imports.73's block leads now, imports.72's and imports.71's follow.
+    imports.74 (a deliberate edit): imports.74's block leads, then imports.73's and imports.72's (now the last);
+    imports.71's left the news."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.73', 'v0.8.0+imports.72', 'v0.8.0+imports.71']
+        'v0.8.0+imports.74', 'v0.8.0+imports.73', 'v0.8.0+imports.72']
     block = news.split('v0.8.0+imports.72\n', 1)[1].split('v0.8.0+imports.71')[0]
     for words in ('Up next card', "show's last seconds", 'both lines', '"You\'re Watching: ..."', '"Next @ time: ..."',
                   'ends with "..."'):
