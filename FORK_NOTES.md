@@ -493,7 +493,7 @@ When adding new fixes, prefer one logical commit per fix on top of the squashed 
 
 ## Release / Kodi repo
 
-The fork ships its own Kodi addon repo so the live install can auto-update from the fork instead of from upstream. It also publishes `service.cec.power`, which is developed in its own repo (see "Add-ons from other repos" below). Layout:
+The fork ships its own Kodi addon repo so the live install can auto-update from the fork instead of from upstream. It also publishes `service.cec.power`, which is developed in its own repo, and `screensaver.matrixrain`, a compiled add-on published from its own GitHub Release (see "Add-ons from other repos" and "Prebuilt add-ons" below). Layout:
 
 | Branch | Role |
 |---|---|
@@ -619,6 +619,16 @@ Resource packs (`resource.images.pseudotv.logos`, bumpers, ratings, etc.) keep c
 - **Never move a released tag:** Kodi wouldn't update a changed zip under the same version. Publish a new version instead.
 - **If the installable files change** in the CEC repo, change the path list here and in its README.
 - **On madteevee:** CEC and imports have an empty origin in Kodi's add-on database (installed by hand / symlinked), so Kodi never updates them from this repo. Don't use Install or Versions for them in the repo browser: that would make the repo their origin, and Kodi would then update them while running.
+
+### Prebuilt add-ons
+
+`release.py`'s `PREBUILT_ADDONS` list publishes compiled add-ons, which this workflow's x86 runner cannot build. Each entry is `(addon id, release zip URL, sha256)`. Today: `screensaver.matrixrain` (Matrix Rain, Kodi 21, `linux-aarch64` only) from https://github.com/mmadalone/screensaver.matrixrain, built on madteevee.
+
+- **How it builds:** download the pinned zip, check its sha256, that it holds one `<id>/` folder, and that its addon.xml id matches and its version matches the URL (`.../v1.1.1/screensaver.matrixrain-1.1.1.zip`); then copy it to `_site/<id>/<id>-<version>.zip` byte for byte and mirror its icon, fanart and screenshots. Tests: `tests/test_release.py`.
+- **It fails hard** like the external add-ons: no network, a changed zip or a version mismatch exit non-zero and nothing is published.
+- **Publishing a new Matrix Rain version:** in the screensaver repo run `scripts/package-addon.sh` on madteevee (builds, runs all tests, prints the zip's sha256), tag `v<version>`, push, `gh release create v<version> dist/screensaver.matrixrain-<version>.zip`; then here bump the URL and sha256, `python3 release.py`, commit, and publish as for CEC (next Live/imports tag, or the `gh workflow run` above when the branch holds no unreleased bump).
+- **Never replace a released zip:** the pinned sha256 would stop the build, and Kodi wouldn't update a changed zip under the same version.
+- **On madteevee:** Matrix Rain is meant to update from this repo. A hand-deployed copy (`scripts/deploy-kodi.sh`) has an empty origin; install it once from the repo browser (Add-ons > Install from repository > the mmadalone repo > Look and feel > Screensaver > Matrix Rain) to make the repo its origin.
 
 ---
 

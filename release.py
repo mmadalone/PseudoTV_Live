@@ -17,11 +17,13 @@ Layout produced (matches Kodi's repository <datadir> convention):
             fanart.jpg
         service.cec.power/
             service.cec.power-<VERSION>.zip      (EXTERNAL_ADDONS: built from its own repo)
+        screensaver.matrixrain/
+            screensaver.matrixrain-<VERSION>.zip (PREBUILT_ADDONS: a release zip, published as is)
 
 Run from the repo root:
     python3 release.py
 
-Needs git and network: EXTERNAL_ADDONS are cloned from GitHub at their pinned tag.
+Needs git and network: EXTERNAL_ADDONS are cloned from GitHub at their pinned tag, PREBUILT_ADDONS downloaded.
 
 Then publish _site/ via gh-pages branch (see FORK_NOTES.md).
 """
@@ -31,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -52,6 +55,16 @@ ADDONS = [
 EXTERNAL_ADDONS = [
     ("service.cec.power", "https://github.com/mmadalone/service.cec.power.git", "v0.9.3",
      ["addon.xml", "CHANGELOG.md", "LICENSE.txt", "resources"]),
+]
+
+# Compiled add-ons, built on their target platform (this workflow's x86 runner cannot build them) and attached to a
+# GitHub Release of their own repo: (addon_id, release zip URL, sha256). The URL must end in
+# /v<version>/<addon_id>-<version>.zip; the zip is checked and published byte for byte.
+# screensaver.matrixrain: 64-bit ARM Linux, Kodi 21 (github.com/mmadalone/screensaver.matrixrain, scripts/package-addon.sh).
+PREBUILT_ADDONS = [
+    ("screensaver.matrixrain",
+     "https://github.com/mmadalone/screensaver.matrixrain/releases/download/v1.1.1/screensaver.matrixrain-1.1.1.zip",
+     "a14f0ad0c77039fa9200c8604a724a4da2f16934825237ac95a22a7eec779b6f"),
 ]
 
 # Files/dirs to exclude from the addon zip
@@ -154,6 +167,45 @@ def build_external_addon(addon_id: str, url: str, tag: str, paths: list[str]) ->
     return root
 
 
+def build_prebuilt_addon(addon_id: str, url: str, sha256: str) -> ET.Element:
+    """Download a prebuilt add-on zip, check it (sha256, a single <id>/ top folder, its addon.xml id and version
+    against the URL's /v<version>/<id>-<version>.zip), copy it unchanged to _site/<id>/<id>-<version>.zip and mirror
+    its assets. Any problem exits non-zero, so gh-pages is never replaced by a site without this add-on."""
+    try:
+        with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - pinned https URL (file:// in tests)
+            data = resp.read()
+    except OSError as e:
+        sys.exit(f"ERROR {addon_id}: could not download {url} ({e})")
+    got = hashlib.sha256(data).hexdigest()
+    if got != sha256:
+        sys.exit(f"ERROR {addon_id}: sha256 {got} of {url}, pinned {sha256}")
+    with tempfile.TemporaryDirectory(prefix="release-") as tmp:
+        zip_tmp = Path(tmp) / "addon.zip"
+        zip_tmp.write_bytes(data)
+        with ZipFile(zip_tmp) as zf:
+            names = zf.namelist()
+            bad = [n for n in names if not n.startswith(f"{addon_id}/") or ".." in Path(n).parts]
+            if not names or bad:
+                sys.exit(f"ERROR {addon_id}: the zip must hold one {addon_id}/ folder, found {bad[:3] or names[:3]}")
+            extracted = Path(tmp) / "x"
+            zf.extractall(extracted)
+        addon_dir = extracted / addon_id
+        if not (addon_dir / "addon.xml").is_file():
+            sys.exit(f"ERROR {addon_id}: no {addon_id}/addon.xml in the zip")
+        parsed_id, version, root = read_addon_metadata(addon_dir)
+        if parsed_id != addon_id:
+            sys.exit(f"ERROR {addon_id}: addon.xml in the zip has id {parsed_id!r}")
+        if not url.endswith(f"/v{version}/{addon_id}-{version}.zip"):
+            sys.exit(f"ERROR {addon_id}: addon.xml version {version!r} does not match {url}")
+        per_addon_dir = SITE_DIR / addon_id
+        per_addon_dir.mkdir(parents=True, exist_ok=True)
+        zip_path = per_addon_dir / f"{addon_id}-{version}.zip"
+        zip_path.write_bytes(data)
+        copy_assets(addon_dir, per_addon_dir, root)
+    print(f"  added {zip_path.relative_to(REPO_ROOT)} ({len(data)} bytes, prebuilt, sha256 ok)")
+    return root
+
+
 def build_addons_xml(addon_roots: list[ET.Element]) -> bytes:
     """Concatenate each addon's root <addon> element into <addons> wrapper."""
     out = ET.Element("addons")
@@ -193,6 +245,9 @@ def main() -> int:
 
     for addon_id, url, tag, paths in EXTERNAL_ADDONS:
         roots.append(build_external_addon(addon_id, url, tag, paths))
+
+    for addon_id, url, sha256 in PREBUILT_ADDONS:
+        roots.append(build_prebuilt_addon(addon_id, url, sha256))
 
     addons_xml = build_addons_xml(roots)
     (SITE_DIR / "addons.xml").write_bytes(addons_xml)
