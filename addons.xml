@@ -240,4 +240,41 @@ v0.8.0+imports.72
             <source>https://github.com/mmadalone/service.cec.power</source>
         </extension>
     </addon>
+    <addon id="screensaver.matrixrain" version="1.1.1" name="Matrix Rain" provider-name="mmadalone">
+        <requires>
+            <import addon="kodi.binary.instance.screensaver" minversion="2.2.0" version="2.2.0" />
+        </requires>
+        <extension point="xbmc.ui.screensaver" library_linux="screensaver.matrixrain.so.1.1.1" />
+        <extension point="xbmc.addon.metadata">
+            <summary lang="en_GB">Matrix Rain Screensaver</summary>
+            <description lang="en_GB">GPU-accelerated matrix-rain screensaver, ported from the Unfolded Circle Remote 3 custom UI's rain engine (v1.6.6) into a Qt-free C++17 engine behind Kodi's binary screensaver SDK. GLES 2.0, FreeType glyph atlas with an on-disk cache. Settings: colour (nine modes or a custom colour), characters (katakana, ASCII, binary, digits), speed, density, trail length and fade, glyph size and spacing, direction (8-way) and Auto-rotate, Color layers and three Rain layers that hide what is behind them, glitches and Chaos events (surge, scramble, freeze, square burst, ripple, screen wipe with its own speed, scatter), Random bursts of the remote's tap effects, and hidden and subliminal messages.</description>
+            <news>v1.1.1 (2026-12-01)
+- Fixed: rainbow, rainbow+ and neon with Rain layers showed a black screen.
+- Glyph spacing defaults to 100 %.
+- Screenshots in the add-on information.
+- Offered for 64-bit ARM Linux only (Raspberry Pi 4/5 class); licence GPL-3.0-or-later.
+v1.1.0 (2026-12-01)
+- Rain reaches every column over time (no permanently empty columns, also on the far and near Rain layers).
+- Rain layers: nearer characters hide the ones behind them.
+- Screen wipe sweeps the whole screen edge to edge; new Wipe speed setting.
+- Glitch trails no longer scramble message letters.
+- Slowest speed down to 300 ms per step; speeds above about 75 really faster; Auto-rotate on its own clock.
+- New: Random bursts (the remote's tap effects, played by themselves).
+- New: custom colour (colour picker), Digits character set, eight glitch-trail direction switches.
+- Glyph spacing now applies on every start (the image cache ignored it); the cache is kept under 256 MB.
+- All 46 katakana drawn (two were blank); sliders stop where the engine does; no more errors in the log at start.
+v1.0.0 (2026-05-23)
+- First release.</news>
+            <platform>linux-aarch64</platform>
+            <license>GPL-3.0-or-later</license>
+            <source>https://github.com/mmadalone/screensaver.matrixrain</source>
+            <assets>
+                <icon>resources/icon.png</icon>
+                <fanart>resources/fanart.jpg</fanart>
+                <screenshot>resources/screenshot-01.jpg</screenshot>
+                <screenshot>resources/screenshot-02.jpg</screenshot>
+                <screenshot>resources/screenshot-03.jpg</screenshot>
+            </assets>
+        </extension>
+    </addon>
 </addons>
