@@ -53,7 +53,7 @@ ADDONS = [
 # (addon_id, git_url, tag, paths). The tag must be "v" + the addon.xml version at that tag;
 # paths = the installable files, as in the add-on README's git archive command.
 EXTERNAL_ADDONS = [
-    ("service.cec.power", "https://github.com/mmadalone/service.cec.power.git", "v0.9.3",
+    ("service.cec.power", "https://github.com/mmadalone/service.cec.power.git", "v0.9.4",
      ["addon.xml", "CHANGELOG.md", "LICENSE.txt", "resources"]),
 ]
 

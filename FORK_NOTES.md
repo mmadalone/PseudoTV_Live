@@ -613,7 +613,7 @@ Resource packs (`resource.images.pseudotv.logos`, bumpers, ratings, etc.) keep c
 
 `release.py`'s `EXTERNAL_ADDONS` list publishes add-ons that live in their own git repo. Each entry is `(addon id, git URL, tag, paths)`. Today: `service.cec.power` from https://github.com/mmadalone/service.cec.power at its pinned tag, with the paths `addon.xml CHANGELOG.md LICENSE.txt resources` (the same list as that repo's README `git archive` command).
 
-- **How it builds:** a shallow clone at the tag into a temporary folder, a check that addon.xml's id matches and its version equals the tag (`v0.9.3` ↔ `0.9.3`), then `git archive` of those paths into `_site/<id>/<id>-<version>.zip`. Only the tag's tracked files ship.
+- **How it builds:** a shallow clone at the tag into a temporary folder, a check that addon.xml's id matches and its version equals the tag (`v0.9.4` ↔ `0.9.4`), then `git archive` of those paths into `_site/<id>/<id>-<version>.zip`. Only the tag's tracked files ship.
 - **It fails hard:** no network, an unpushed tag, a version mismatch or a missing path exit non-zero, so the workflow publishes nothing.
 - **Publishing a new CEC version:** tag and push it in the CEC repo, bump the tag here, run `python3 release.py`, then release with the next Live or imports tag. To publish only the CEC change, `gh workflow run release.yml --repo mmadalone/PseudoTV_Live --ref madteevee-on-nightly` rebuilds everything from the branch as it is and makes no Release, so only do that when the branch holds no unreleased version bump.
 - **Never move a released tag:** Kodi wouldn't update a changed zip under the same version. Publish a new version instead.
