@@ -72,8 +72,11 @@ def test_builder_sync_uses_a_fresh_channels_instance():
 
 
 def test_builder_custom_save_still_uses_the_class_instance():
+    """imports.75 (a deliberate edit): the save also passes as_read, each record as the build got it, for the
+    compare-and-set that keeps an edit made while the build waited or ran (the 2026-12-05 review). It still goes
+    through the class instance, which is what this pins."""
     body = _method(_read('builder.py'), 'buildChannels')
-    assert 'self.channels.setChannels(modified_ids=modified_ids)' in body
+    assert 'self.channels.setChannels(modified_ids=modified_ids, as_read=as_read)' in body
     assert re.search(r'^    channels = Channels\(writable=True\)', _read('builder.py'), re.M)
 
 

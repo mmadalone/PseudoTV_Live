@@ -54,10 +54,12 @@ import threading
 try:
     import xbmc
     _LOG_WARNING = xbmc.LOGWARNING
+    _LOG_ERROR   = xbmc.LOGERROR
 except Exception:
     # Test scaffolding may load this module without xbmc stubs available.
     # Fall back to a sentinel that the local log() can accept.
     _LOG_WARNING = 2
+    _LOG_ERROR   = 3
 
 try:
     from logger import log as _log
@@ -94,8 +96,12 @@ class _Held(object):
     def __enter__(self):
         self.got = WRITER_LOCK.acquire(timeout=self.timeout)
         if not self.got:
+            # madteevee (imports fork, imports.75): at ERROR, as channels_lock's
+            # timeout since imports.69. A WARNING is dropped by Kodi with the
+            # add-on's debug logging off, so a skipped guide or playlist save
+            # left no trace.
             _log('writer_lock: TIMEOUT (%.1fs) acquiring for %s — skipping write to avoid deadlock'
-                 % (self.timeout, self.ctx), _LOG_WARNING)
+                 % (self.timeout, self.ctx), _LOG_ERROR)
             raise WriterTimeout(self.ctx)
         return self
 

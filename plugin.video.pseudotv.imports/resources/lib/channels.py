@@ -40,6 +40,11 @@ COMMIT_MISSING    = 'missing'            # no channels.json and a background wri
 COMMIT_BUSY       = 'busy'               # CHANNELS_LOCK not had within its timeout: no write
 COMMIT_FAILED     = 'failed'             # read-only copy, or the write itself failed
 READ_OK           = 'ok'                 # _readFresh: the file was read and parsed
+# madteevee (imports fork, imports.75): the two flags a channel's build clears. The
+# compare-and-set of Builder's save (Channels._mergeRecords, as_read) compares a record
+# without them: the build filter sets them in memory only, and they are what the build
+# itself changes.
+BUILD_FLAGS       = ('changed', 'metadata_changed')
 
 
 # imports.20: operator_overrides helpers. The channel record carries a
@@ -347,7 +352,31 @@ class Channels(object):
 
     
     @staticmethod
-    def _mergeRecords(disk_channels, channels, modified_ids=None, deleted_ids=None, log=None, ctx='setChannels') -> list:
+    def _content(record) -> dict:
+        """madteevee (imports fork, imports.75): a record without its build
+        flags (BUILD_FLAGS), what the compare-and-set of _mergeRecords
+        compares."""
+        return {key: value for key, value in record.items() if key not in BUILD_FLAGS}
+
+
+    @staticmethod
+    def _withDiskFlags(mine, read, theirs) -> dict:
+        """madteevee (imports fork, imports.75): the writer's record `mine`,
+        except a build flag it left as it read it (`read`): that one takes
+        its value in channels.json now (`theirs`), so a "rebuild" set while
+        the build ran stays. A flag the writer changed (its build cleared
+        it) keeps the writer's value."""
+        record = dict(mine)
+        for flag in BUILD_FLAGS:
+            if mine.get(flag) != read.get(flag): continue
+            if flag in theirs: record[flag] = theirs[flag]
+            else:              record.pop(flag, None)
+        return record
+
+
+    @staticmethod
+    def _mergeRecords(disk_channels, channels, modified_ids=None, deleted_ids=None, log=None, ctx='setChannels',
+                      as_read=None) -> list:
         """imports.69: the record-level merge, moved here from setChannels'
         two branches (which re-read the file themselves) so that setChannels
         and commitSync merge onto commit's fresh read. It is the single plug
@@ -367,7 +396,27 @@ class Channels(object):
         channels, removed Orphans and Custom channels deleted since Kodi
         started, and a running sync re-created a Custom channel deleted while
         it ran. With no file at all nothing was deleted from it, so the
-        writer's whole list is kept (as before)."""
+        writer's whole list is kept (as before).
+
+        madteevee (imports fork, imports.75): as_read, {id: the record as
+        this writer read it} (Builder's save passes it: each channel's record
+        as its build got it from the queue), makes the write of each touched
+        record it holds a compare-and-set against channels.json now:
+          - the record was edited there since (it differs from as_read, its
+            build flags aside): channels.json's record is kept as it is, its
+            flags included, so the newer edit is built next (chkChanged);
+          - the record was deleted there since: it is not written back;
+          - otherwise the writer's record is written, as before, except that
+            a build flag the writer left as it read it takes channels.json's
+            value (_withDiskFlags).
+        Before, the writer's record won whole: a dashboard Save made while
+        the builds of an earlier Save waited in the service queue (one job at
+        a time; nothing re-reads channels.json until the batch has run) was
+        undone by those builds with no line, its flag cleared so it never
+        reached the TV, a disable came back on and a delete was undone (the
+        2026-12-05 review of imports.75; the Builder copy race parked on
+        2026-05-14, which the dashboard rows' builds now reach). A touched
+        record without an as_read entry is written as before."""
         def _log(msg, level):
             if log is not None: log(msg, level)
         if modified_ids is not None:
@@ -386,12 +435,23 @@ class Channels(object):
             on_disk = disk_channels is not None
             disk = {c.get('id'): c for c in (disk_channels or [])}
             in_memory_ids = {c.get('id') for c in channels}
-            merged, not_recreated = [], []
+            as_read = as_read or {}
+            merged, not_recreated, kept, gone = [], [], [], []
             for c in channels:
                 cid = c.get('id')
                 if cid in deleted:
                     continue                      # explicit delete wins
-                if cid in modified_ids or not on_disk:
+                if on_disk and cid in modified_ids and cid in as_read:
+                    # imports.75: the compare-and-set (as_read, in the docstring)
+                    theirs = disk.get(cid)
+                    if theirs is None:
+                        gone.append(cid)          # deleted on disk while this writer worked on it -- stays deleted
+                    elif Channels._content(theirs) != Channels._content(as_read[cid]):
+                        merged.append(theirs)     # edited on disk meanwhile -- the newer edit and its flags stay
+                        kept.append(cid)
+                    else:
+                        merged.append(Channels._withDiskFlags(c, as_read[cid], theirs))
+                elif cid in modified_ids or not on_disk:
                     merged.append(c)              # in-memory authoritative (touched, or no file at all)
                 elif cid in disk:
                     merged.append(disk[cid])      # disk authoritative (untouched)
@@ -410,6 +470,13 @@ class Channels(object):
             if not_recreated:
                 _log('%s, %d record(s) deleted from channels.json since this copy was loaded were not written back: %s'
                      % (ctx, len(not_recreated), sorted(str(cid) for cid in not_recreated)), xbmc.LOGINFO)
+            if kept:
+                _log('%s, %d record(s) edited in channels.json while this writer worked on them were kept as edited '
+                     '(their flags stay, so they are built again): %s'
+                     % (ctx, len(kept), sorted(str(cid) for cid in kept)), xbmc.LOGINFO)
+            if gone:
+                _log('%s, %d record(s) deleted from channels.json while this writer worked on them were not written back: %s'
+                     % (ctx, len(gone), sorted(str(cid) for cid in gone)), xbmc.LOGINFO)
             return merged
         # imports fork (madteevee): defensive merge for callers that don't pass
         # modified_ids — most importantly the Channel Manager UI (manager.py:1032
@@ -430,8 +497,9 @@ class Channels(object):
         return list(channels)
 
 
-    def setChannels(self, channels=None, modified_ids=None, deleted_ids=None) -> bool:
-        """Save a channel list (same signature as before imports.69).
+    def setChannels(self, channels=None, modified_ids=None, deleted_ids=None, as_read=None) -> bool:
+        """Save a channel list (same signature as before imports.69; imports.75
+        adds as_read).
 
         modified_ids given = background role (Builder's save, the flag
         clears); None = user role (the Channel Manager, the channel
@@ -445,7 +513,13 @@ class Channels(object):
         written over it), and in the user role a copy that never loaded the
         file while the file exists (it would delete every Custom channel on
         disk that its empty list lacks). A missing file is still written
-        (first install). A write failure returns False; it no longer raises."""
+        (first install). A write failure returns False; it no longer raises.
+        imports.75: a merge that fails (a malformed record in the file, say)
+        is refused as well, with an ERROR; it used to write the list as given.
+        imports.75: as_read ({id: the record as it was read}, background role
+        only: Builder's save) makes each such record's write a compare-and-set
+        (_mergeRecords): one edited or deleted in channels.json since is not
+        written over."""
         if channels is None: channels = self.channelDATA['channels']
         # imports.69: before the lock -- getMYUUID can open the "name this device" dialog.
         uuid = SETTINGS.getMYUUID()
@@ -460,14 +534,20 @@ class Channels(object):
                 return None
             try:
                 merged = self._mergeRecords(doc['channels'] if found else None, channels, modified_ids,
-                                            deleted_ids, self.log, ctx='setChannels')
+                                            deleted_ids, self.log, ctx='setChannels', as_read=as_read)
             except Exception as e:
-                # Today's fallback, until imports.71 removes it: write the list as given.
-                if modified_ids is not None:
-                    self.log('setChannels, modified_ids merge failed, falling back to direct write: %s'%(e), xbmc.LOGWARNING)
-                else:
-                    self.log('setChannels, defensive import-preserve failed: %s'%(e), xbmc.LOGWARNING)
-                merged = list(channels)
+                # madteevee (imports fork, imports.75): a failed merge writes
+                # nothing (commit: COMMIT_NOTHING; setChannels returns False),
+                # the rule commitSync has had since imports.69. The fallback
+                # wrote this copy's list as given (with a WARNING): for Builder,
+                # whose copy is loaded once per Kodi session, that undid the
+                # dashboard edits made since and brought deleted channels back;
+                # for the Channel Manager, which saves its Custom list only, it
+                # wiped every imported channel (the case the merge exists for).
+                # One malformed record in channels.json was enough to set it off
+                # on every save.
+                self.log('setChannels, the merge failed (%s); nothing written' % (e,), xbmc.LOGERROR)
+                return None
             new = dict(doc)
             new['uuid']     = uuid
             new['channels'] = self.sortChannels(merged)

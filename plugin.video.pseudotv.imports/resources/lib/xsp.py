@@ -85,10 +85,14 @@ class XSP(object):
                 param.setdefault("rules",{}).setdefault("and",[]).append({"field":"tvshow","operator":f"{operator}","value":[Globals._quoteString(tvshow)]})
             return param
         try: 
-            xml = FileAccess.open(file, "r")
-            dom = parse(xml)
-            xml.close()
-            
+            # madteevee (imports fork, imports.75): the whole playlist in one
+            # read, then parsed. minidom's parse(file) reads 16 KB pieces, and
+            # Kodi's File.read refuses a piece that ends inside an accented
+            # letter (it decodes each piece strictly). The stream closes the
+            # file on a parse error too.
+            with FileAccess.stream(file, "r") as xml:
+                dom = parseString(xml.read())
+
             try:    type = dom.getElementsByTagName('smartplaylist')[0].attributes['type'].value
             except Exception: type = MUSIC_TYPES[0]
             if type.lower() in map(str.lower,MUSIC_TYPES): return []

@@ -32,9 +32,11 @@ class AVIChunk:
 
     def read(self, thefile):
         data = thefile.readBytes(4)
+        # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+        # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
         try:    
             self.size = struct.unpack('<i', data)[0]
-        except: 
+        except Exception: 
             self.size = 0
         # Putting an upper limit on the chunk size, in case the file is corrupt
         if self.size > 0 and self.size < 10000: 
@@ -57,7 +59,7 @@ class AVIList:
         data = thefile.readBytes(4)
         try:    
             self.size = struct.unpack('<i', data)[0]
-        except: 
+        except Exception: 
             self.size = 0
         self.fourcc = thefile.read(4)
 
@@ -132,7 +134,7 @@ class AVIParser:
         finally:
             try:
                 self.File.close()
-            except:
+            except Exception:
                 pass
 
     def readHeader(self):
@@ -255,7 +257,7 @@ class AVIParser:
     def getChunkOrList(self):
         try: 
             data = self.File.readBytes(4).decode('utf-8')
-        except: 
+        except Exception: 
             data = self.File.read(4)
         
         if data == "RIFF" or data == "LIST":

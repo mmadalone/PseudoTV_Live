@@ -272,12 +272,17 @@ class _RenderCallTracker:
         return self.m3u_out
     def render_xmltv(self, xmltvdata):
         return self.xml_out
-    def write_atomic(self, path, content, channel_count=None):
+    def write_atomic(self, path, content, channel_count=None, size_limit=None):
         # imports.42: write_atomic gained an optional `channel_count` kwarg
         # for size-circuit-breaker + LOGINFO size logging. Accept it here
         # (and record it alongside the path/content) so cleanup_helpers'
         # post-imports.42 invocation through this tracker doesn't TypeError.
+        # imports.75 (a deliberate edit): write_atomic takes `size_limit` (the
+        # guide passes renderers.GUIDE_SIZE_LIMIT) and returns True only when it
+        # wrote; renderCleanedFiles now reports that result instead of True
+        # after any call. This fake writes, so it answers True.
         self.writes_log.append((path, content, channel_count))
+        return True
 
 
 def _install_fakes(monkeypatch, tracker, fake_m3u_cls=_FakeM3U, fake_xmltvs_cls=_FakeXMLTVS):
@@ -293,6 +298,7 @@ def _install_fakes(monkeypatch, tracker, fake_m3u_cls=_FakeM3U, fake_xmltvs_cls=
     fake_renderers.render_m3u   = tracker.render_m3u
     fake_renderers.render_xmltv = tracker.render_xmltv
     fake_renderers.write_atomic = tracker.write_atomic
+    fake_renderers.GUIDE_SIZE_LIMIT = 100 * 1024 * 1024   # imports.75 (a deliberate edit): imported by renderCleanedFiles
     monkeypatch.setitem(sys.modules, 'renderers', fake_renderers)
 
     # cleanup_helpers does `from globals import M3UFLEPATH, XMLTVFLEPATH`.

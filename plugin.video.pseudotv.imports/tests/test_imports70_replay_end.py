@@ -1913,7 +1913,9 @@ def test_the_rig_logs_at_kodis_levels(rig):
 
 
 # imports.74: the two always-on lines outside services.py (see A12 below): the module's logger import,
-# then (class, method, call) for the wrapper and the one line each.
+# then (class, method, call) for the wrapper and the one line each. imports.75 (a deliberate edit): three
+# more lines, each through its class's wrapper (builder.py's third call, jsonrpc.py and server.py); the
+# table keeps its name.
 IMPORTS74_NOTICES = {
     'kodi.py': (['from logger import log, notice as _notice'],
                 [('Properties', 'notice', "_notice('%s: %s' % (self.__class__.__name__, msg))"),
@@ -1921,7 +1923,18 @@ IMPORTS74_NOTICES = {
                   "self.notice('%s, activity wait limit: lockActivity still set after %s s; going on' % (caller, wait))")]),
     'builder.py': (['from logger import notice'],
                    [('Builder', 'notice', "notice('%s: %s' % (self.__class__.__name__, msg))"),
-                    ('Builder', 'buildChannels', "self.notice('buildChannels, build skipped: another build is running (flag held)')")]),
+                    ('Builder', 'buildChannels', "self.notice('buildChannels, build skipped: another build is running (flag held)')"),
+                    ('Builder', 'noticeFailure',
+                     "self.notice('buildChannels, [%s] #%s: nothing built (%s); written once per session'"
+                     " % (citem.get('id'), citem.get('number'), reason))")]),
+    'jsonrpc.py': (['from logger import notice'],
+                   [('JSONRPC', 'notice', "notice('%s: %s' % (self.__class__.__name__, msg))"),
+                    ('JSONRPC', '_noticeError',
+                     "self.notice('sendJSON, Kodi answered %s with error %s (%s); written once per session'"
+                     " % (method, code, message))")]),
+    'server.py': (['from logger import notice'],
+                  [('HTTP', 'notice', "notice('%s: %s' % (self.__class__.__name__, msg))"),
+                   ('HTTP', 'run', "self.notice('run, http server started after %d failed attempts' % (failed,))")]),
 }
 
 
@@ -1936,7 +1949,13 @@ def test_only_the_watcher_writes_always_on_lines():
     each, through a class notice wrapper like Player.notice: Properties._waitLockActivity's 'activity
     wait limit' (kodi.py, the caller's name and the seconds only; kodi.py imports it as _notice so
     globals' star import does not hand notice to every module) and Builder.buildChannels' 'build
-    skipped: another build is running (flag held)' (builder.py, no variable at all)."""
+    skipped: another build is running (flag held)' (builder.py, no variable at all). imports.75 (a
+    deliberate edit, the plan of the 2026-12-02 review): three more, each once per kind per session
+    through a class notice wrapper: Builder.noticeFailure's 'nothing built' (builder.py: the channel's
+    id and number and a reason word), JSONRPC._noticeError's error answer (jsonrpc.py: the method,
+    Kodi's error code and the first 60 characters of its message, never its data) and HTTP.run's
+    recovery line (server.py: the number of failed starts). A file's notice calls are counted against
+    its table entry (they were counted against 2)."""
     owner = _owner_map()
     lib = os.path.join(ADDON, 'resources', 'lib')
     for name in sorted(os.listdir(lib)):
@@ -1950,7 +1969,7 @@ def test_only_the_watcher_writes_always_on_lines():
                          for m in c.body if isinstance(m, ast.FunctionDef)
                          for call in ast.walk(m) if isinstance(call, ast.Call) and ast.unparse(call.func).endswith('notice'))
             assert got == sorted(lines), (name, got)
-            assert len([c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func).endswith('notice')]) == 2, name
+            assert len([c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func).endswith('notice')]) == len(lines), name
             continue
         assert not [c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func).endswith('notice')], name
         assert name == 'logger.py' or 'import notice' not in text, name

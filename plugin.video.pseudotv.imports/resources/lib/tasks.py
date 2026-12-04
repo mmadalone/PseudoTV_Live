@@ -28,7 +28,7 @@ from backup         import Backup
 from multiroom      import Multiroom
 from wizard         import Wizard
 from server         import HTTP, Discovery
-from renderers      import render_m3u, render_xmltv, write_atomic
+from renderers      import render_m3u, render_xmltv, write_atomic, GUIDE_SIZE_LIMIT # madteevee (imports fork, imports.75): the guide's own size limit
 from filter_helpers import RENDER_KEYS, _renderStateDrift
 import replay_helpers
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
@@ -464,7 +464,8 @@ class Tasks(object):
         self._client()
         self.service._que(self.chkDirs,1)
         self.service._que(self.chkBackup,1)
-        self.service._que(self.chkCrash,1)
+        # madteevee (imports fork, imports.75): chkCrash is gone with the crash marker it
+        # read (JSONRPC.detectRPCCrash, removed: see JSONRPC.requestList).
         self.log('_initialize, _host...')
     
     
@@ -506,21 +507,6 @@ class Tasks(object):
         Backup().hasBackup()
 
 
-    def chkCrash(self):
-        citem = (SETTINGS.getCacheSetting('KODI.CRASH.JSONRPC.CITEM') or {})
-        SETTINGS.setCacheSetting('KODI.CRASH.JSONRPC.CITEM',None)
-        if citem:
-            self.log('chkCrash\n%s'%(citem))
-            # with BUILTIN.busy_dialog(), PROPERTIES.suspendActivity():
-                # channels = Channels(writable=True)
-                # chanLST  = channels.getChannels()
-                # idx, channel = channels.findChannel(citem, chanLST)
-                # chanLST[idx].update({'enabled':False})
-                # if channels.setChannels(chanLST):
-                    # DIALOG.okDialog(f'Kodi encountered a fatal crash while parsing a [B]{ADDON_NAME}[\B] channel.\nPlease check the channel configuration for [B]{citem.get('name')}[\B]\n Channel [B]{citem.get('number')}[\B] temporarily disabled!', usethread=False)
-                # del channels
-  
-  
     def chkPVRBackend(self): 
         self.log('chkPVRBackend')
         if SETTINGS.hasAddon(PVR_CLIENT_ID,notify=True):
@@ -704,8 +690,10 @@ class Tasks(object):
         # less intrusive than a notification.
         lib_progress = None
         is_full_walk = types is None
+        # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+        # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
         try:    _show_toast = SETTINGS.getSettingBool('Imports_Library_Walk_Toast')
-        except: _show_toast = True
+        except Exception: _show_toast = True
         if is_full_walk and _show_toast:
             try:
                 lib_progress = xbmcgui.DialogProgressBG()
@@ -726,7 +714,7 @@ class Tasks(object):
             # operators who saw "Music Genres library not found! starting
             # update." in the log despite the setting being on.
             try:    _skip_music = SETTINGS.getSettingBool('Skip_Music_Library')
-            except: _skip_music = False
+            except Exception: _skip_music = False
             if _skip_music:
                 MUSIC_TYPES = {'Music Genres', 'Mixed Music'}
                 _orig_len = len(types)
@@ -999,6 +987,19 @@ class Tasks(object):
                 # second cycle without ever completing or releasing the lock).
                 m3u   = M3U(writable=False)
                 xmltv = XMLTVS(writable=False, m3u=m3u)
+                # madteevee (imports fork, imports.75): a playlist or guide that
+                # could not be read is kept as it is: this whole cycle is skipped
+                # (no sync, no channels.json commit, no write) with one ERROR,
+                # and the kick is not kept (the 3-second poll would only repeat
+                # the skip). Before, the copy read as empty and the write below
+                # replaced the file with the imports alone: the Custom channels
+                # and their guides (and the kept replay history) were gone.
+                unreadable = [path for path, obj in ((M3UFLEPATH, m3u), (XMLTVFLEPATH, xmltv))
+                              if getattr(obj, 'loadFailed', False)]
+                if unreadable:
+                    self.log('chkImports, skipped: %s could not be read; kept as it is (nothing is synced or '
+                             'written until it reads again)' % (', '.join(unreadable),), xbmc.LOGERROR)
+                    return
                 # imports.25 / .27: thread `force_scope` through so manual
                 # kicks bypass the per-import refresh_interval_min gate.
                 # None = no force; 'all' = bypass for every import; <id> =
@@ -1023,7 +1024,8 @@ class Tasks(object):
                     self.log('chkImports, skipped M3U write — empty M3UDATA (would wipe disk M3U)', xbmc.LOGWARNING)
                 _xml = render_xmltv(xmltv.XMLTVDATA)
                 if _xml is not None:
-                    write_atomic(XMLTVFLEPATH, _xml, channel_count=channel_count)
+                    # imports.75: the guide's own size limit (renderers.GUIDE_SIZE_LIMIT).
+                    write_atomic(XMLTVFLEPATH, _xml, channel_count=channel_count, size_limit=GUIDE_SIZE_LIMIT)
                 else:
                     self.log('chkImports, skipped XML write — empty XMLTVDATA (would produce corrupt self-closing root)', xbmc.LOGWARNING)
                 del xmltv
@@ -1085,12 +1087,24 @@ class Tasks(object):
         # (m3u.py:75-76). Iterating M3UDATA bare would walk dict keys, not
         # the station list. Wrapped in try/except — the drift check is a
         # supplementary signal, not load-bearing for the CRC path.
+        # madteevee (imports fork, imports.75): ...but a playlist or guide that
+        # could not be read queues no channel this pass (one ERROR). Before,
+        # a failed load left no station, so every enabled Custom channel
+        # counted as "not rendered" and was marked changed: all of them were
+        # rebuilt from episode 1. Builder skips such a pass anyway (it would
+        # load the same unreadable file), so queuing nothing is the same
+        # outcome without the flags.
+        unreadable = [XMLTVFLEPATH] if getattr(xmltv, 'loadFailed', False) else []
         try:
             m3u_obj   = M3U()
             m3u_by_id = {s.get('id'): s for s in (m3u_obj.M3UDATA.get('stations') or [])}
+            if getattr(m3u_obj, 'loadFailed', False): unreadable.append(M3UFLEPATH)
         except Exception as e:
-            self.log('_filterChannelsNeedingBuild, M3U load for drift check failed: %s' % e, xbmc.LOGWARNING)
-            m3u_by_id = {}
+            unreadable.append('%s (%s)' % (M3UFLEPATH, e))
+        if unreadable:
+            self.log('_filterChannelsNeedingBuild, no channel is queued this pass: %s could not be read'
+                     % (', '.join(unreadable),), xbmc.LOGERROR)
+            return []
 
         needed = []
         crc_detected = 0
@@ -1133,9 +1147,11 @@ class Tasks(object):
                 #     just-re-enabled) → needs programmes → full rebuild via
                 #     changed=True.
                 #   - sitem exists → pure metadata drift → fast-path eligible
-                #     via metadata_changed=True. Builder will still escalate
-                #     to full rebuild if the channel happens to have zero
-                #     programmes (xmltvs._save's cleanChannels would drop it).
+                #     via metadata_changed=True. If the channel happens to have
+                #     zero programmes (xmltvs._save's cleanChannels would drop
+                #     it), Builder builds it as a normal update, extended from
+                #     its stored playlist position (imports.75; it used to
+                #     escalate to a full rebuild that restarted at episode 1).
                 if sitem is None:
                     citem['changed'] = True
                 else:

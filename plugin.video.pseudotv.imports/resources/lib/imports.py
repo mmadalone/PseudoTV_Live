@@ -2083,6 +2083,16 @@ class Imports(object):
                         if ns_id not in enabled_ids:
                             skipped_disabled += 1; continue
                         item['channel'] = ns_id
+                        # madteevee (imports fork, imports.75): a description
+                        # from a feed never carries the add-on's hidden-data
+                        # marker ([COLOR item="..."][/COLOR], written only on
+                        # Custom programmes). Several readers decode it from any
+                        # programme the TV shows (the restart and replay-end
+                        # checks, the context menu); the decoder unpacks plain
+                        # data only since this release, and the marker is also
+                        # stripped here, where outside text enters the guide.
+                        if item.get('desc'):
+                            item['desc'] = [(Globals._stripPlotPayload(text), lang) for text, lang in item['desc']]
                         new_progs.append(item)
                         matched_prog += 1
                 self.log('syncAll, [%s] EPG match: channels=%d programmes=%d skipped=%d skipped-disabled=%d'
@@ -2250,10 +2260,20 @@ class Imports(object):
         # — visible as the EPG oscillating in/out of Kodi PVR.
         # chkImports uses writable=False + its own _writeAtomic, so this branch
         # short-circuits there.
-        if (self.xmltv is not None
-            and getattr(self.xmltv, 'writable', False)
-            and self.service is not None
-            and hasattr(self.service, 'tasks')):
+        xml_flush = (self.xmltv is not None
+                     and getattr(self.xmltv, 'writable', False)
+                     and self.service is not None
+                     and hasattr(self.service, 'tasks'))
+        # madteevee (imports fork, imports.75): a copy that could not read
+        # pseudotv.xml is never flushed over it (XMLTVS._saveLocked's refusal,
+        # for this writer): it holds none of the file's other guides or its
+        # kept replay history. Builder and chkImports already skip such a pass
+        # before syncAll runs; this keeps the flush safe on its own.
+        if xml_flush and getattr(self.xmltv, 'loadFailed', False):
+            self.log('syncAll, force-flush refused: %s could not be read when this copy loaded it; kept as it is'
+                     % (XMLTVFLEPATH,), level=xbmc.LOGERROR)
+            xml_flush = False
+        if xml_flush:
             try:
                 # madteevee (imports fork): before flushing, merge in any
                 # `@PseudoTV_Live` channels/programmes that Builder may have
@@ -2267,19 +2287,29 @@ class Imports(object):
                 try:
                     from xmltvs import XMLTVS as _Xdisk
                     disk = _Xdisk(writable=False)
+                    # imports.75: a fresh read that failed adds nothing (its
+                    # copy is empty) and says so at ERROR; the flush still goes
+                    # ahead with this copy, which loaded the file fine.
+                    if getattr(disk, 'loadFailed', False):
+                        self.log('syncAll, Custom-merge from disk skipped: %s could not be read now (the force-flush '
+                                 'proceeds with what this sync loaded)' % (XMLTVFLEPATH,), level=xbmc.LOGERROR)
+                        disk_channels, disk_programmes = [], []
+                    else:
+                        disk_channels   = disk.XMLTVDATA.get('channels')   or []
+                        disk_programmes = disk.XMLTVDATA.get('programmes') or []
                     pseudo_slug = '@PseudoTV_Live'
                     existing_ch_ids = {c.get('id') for c in self.xmltv.XMLTVDATA.get('channels', []) if c.get('id')}
                     existing_prog_keys = {(p.get('channel'), p.get('start'))
                                           for p in self.xmltv.XMLTVDATA.get('programmes', [])}
                     added_chans = 0
                     added_progs = 0
-                    for ch in (disk.XMLTVDATA.get('channels') or []):
+                    for ch in disk_channels:
                         cid = ch.get('id') or ''
                         if cid.endswith(pseudo_slug) and cid not in existing_ch_ids:
                             self.xmltv.XMLTVDATA.setdefault('channels', []).append(ch)
                             existing_ch_ids.add(cid)
                             added_chans += 1
-                    for prog in (disk.XMLTVDATA.get('programmes') or []):
+                    for prog in disk_programmes:
                         pcid = prog.get('channel') or ''
                         if pcid.endswith(pseudo_slug):
                             key = (pcid, prog.get('start'))
@@ -2298,7 +2328,7 @@ class Imports(object):
                 # imports.13 / C#10 Follow-up A: renderers + write_atomic
                 # moved to module-level resources/lib/renderers.py (used to
                 # be self.service.tasks._renderXMLTV / _writeAtomic).
-                from renderers import render_xmltv, write_atomic
+                from renderers import render_xmltv, write_atomic, GUIDE_SIZE_LIMIT
                 rendered = render_xmltv(self.xmltv.XMLTVDATA)
                 if rendered is None:
                     # Empty-data guard fired in render_xmltv; skip write
@@ -2310,13 +2340,16 @@ class Imports(object):
                 else:
                     # imports.42: pass channel_count for write_atomic's
                     # circuit-breaker + LOGINFO size message.
+                    # imports.75: the guide's own size limit, and "flushed"
+                    # only when written (write_atomic logs why it wasn't).
                     channel_count = (len(self.xmltv.XMLTVDATA.get('channels')   or [])
                                    + len(self.xmltv.XMLTVDATA.get('recordings') or []))
-                    write_atomic(XMLTVFLEPATH, rendered, channel_count=channel_count)
-                    self.log('syncAll, force-flushed merged XMLTVDATA to disk (%d bytes)'
-                             % len(rendered), level=xbmc.LOGINFO)
+                    if write_atomic(XMLTVFLEPATH, rendered, channel_count=channel_count, size_limit=GUIDE_SIZE_LIMIT):
+                        self.log('syncAll, force-flushed merged XMLTVDATA to disk (%d bytes)'
+                                 % len(rendered), level=xbmc.LOGINFO)
             except Exception as e:
-                self.log('syncAll, force-flush failed: %s' % e, level=xbmc.LOGWARNING)
+                # imports.75: at ERROR (a WARNING never reaches kodi.log with debug logging off)
+                self.log('syncAll, force-flush failed: %s' % e, level=xbmc.LOGERROR)
 
         # Symmetric force-flush for M3U. Same race as XML above:
         # Builder's per-channel addStation calls fire debounced M3U._save's
@@ -2328,8 +2361,15 @@ class Imports(object):
         # atomically here, after both PseudoTV-built channels and import
         # stations have been pushed into M3UDATA, ensures the file matches
         # the final merged state.
-        if (self.m3u is not None
-            and getattr(self.m3u, 'writable', False)):
+        m3u_flush = (self.m3u is not None
+                     and getattr(self.m3u, 'writable', False))
+        # madteevee (imports fork, imports.75): the same refusal for the
+        # playlist (M3U._saveLocked's, for this writer).
+        if m3u_flush and getattr(self.m3u, 'loadFailed', False):
+            self.log('syncAll, M3U force-flush refused: %s could not be read when this copy loaded it; kept as it is'
+                     % (M3UFLEPATH,), level=xbmc.LOGERROR)
+            m3u_flush = False
+        if m3u_flush:
             # imports.13 / C#10 Follow-up A: renderers moved to module-level.
             # The `self.service.tasks` precondition (was needed when renderers
             # lived on Tasks) is no longer required — render_m3u + write_atomic
@@ -2342,15 +2382,17 @@ class Imports(object):
                 if rendered is not None:
                     # imports.42: pass channel_count for write_atomic's
                     # circuit-breaker + LOGINFO size message.
+                    # imports.75: "flushed" only when written.
                     station_count = (len(self.m3u.M3UDATA.get('stations')   or [])
                                    + len(self.m3u.M3UDATA.get('recordings') or []))
-                    write_atomic(M3UFLEPATH, rendered, channel_count=station_count)
-                    self.log('syncAll, force-flushed merged M3UDATA to disk (%d bytes)'
-                             % len(rendered), level=xbmc.LOGINFO)
+                    if write_atomic(M3UFLEPATH, rendered, channel_count=station_count):
+                        self.log('syncAll, force-flushed merged M3UDATA to disk (%d bytes)'
+                                 % len(rendered), level=xbmc.LOGINFO)
                 else:
                     self.log('syncAll, skipped M3U force-flush — empty M3UDATA (would wipe disk M3U)', level=xbmc.LOGWARNING)
             except Exception as e:
-                self.log('syncAll, M3U force-flush failed: %s' % e, level=xbmc.LOGWARNING)
+                # imports.75: at ERROR (a WARNING never reaches kodi.log with debug logging off)
+                self.log('syncAll, M3U force-flush failed: %s' % e, level=xbmc.LOGERROR)
 
         # imports.22: only signal chkPVRRefresh when this syncAll cycle actually
         # changed disk state. Three change-signals jointly describe "bytes on disk

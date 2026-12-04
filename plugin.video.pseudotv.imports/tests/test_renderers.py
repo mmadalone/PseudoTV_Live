@@ -707,7 +707,12 @@ def captured_logs(monkeypatch):
 def test_write_atomic_circuit_breaker_logs_payload_preview(tmp_path, no_op_writer_lock, captured_logs):
     """When the breaker fires, the log message must include the first
     1 KB of the offending payload (forensics aid). Verify by triggering
-    a refuse and reading the captured _log calls."""
+    a refuse and reading the captured _log calls.
+
+    imports.75 (a deliberate edit, the 2026-12-05 review): the preview is
+    a DEBUG line of its own; the REFUSING line, now an ERROR that Kodi always
+    writes, names the file, the size and the limit only (the content holds
+    stream addresses and the box's own)."""
     import xbmc
     from renderers import write_atomic, _WRITE_ATOMIC_PREVIEW_BYTES
     target = tmp_path / 'evil.m3u'
@@ -723,13 +728,19 @@ def test_write_atomic_circuit_breaker_logs_payload_preview(tmp_path, no_op_write
         'breaker fire must emit exactly one REFUSING log line; '
         'captured: %r' % (captured_logs,))
     level, msg = refuse_lines[0]
-    assert level == xbmc.LOGWARNING, (
-        'REFUSING log must be at LOGWARNING level; got level=%d, msg=%r'
+    # imports.75 (a deliberate edit): the refusal is logged at LOGERROR. It was
+    # LOGWARNING, which Kodi drops with the add-on's debug logging off, so a
+    # refused guide or playlist save left no trace (2026-12-02 review, E8).
+    assert level == xbmc.LOGERROR, (
+        'REFUSING log must be at LOGERROR level; got level=%d, msg=%r'
         % (level, msg))
-    assert marker.decode() in msg, (
-        'breaker fire must include the first %d bytes of the offending '
-        'payload in the log message (got: %r)'
-        % (_WRITE_ATOMIC_PREVIEW_BYTES, msg[:500]))
+    assert marker.decode() not in msg, (
+        'the ERROR line must not carry the refused content (got: %r)' % (msg[:500],))
+    previews = [(lvl, m) for lvl, m in captured_logs
+                if lvl == xbmc.LOGDEBUG and 'first %d bytes of the content refused' % _WRITE_ATOMIC_PREVIEW_BYTES in m]
+    assert len(previews) == 1 and marker.decode() in previews[0][1], (
+        'breaker fire must log the first %d bytes of the offending '
+        'payload at DEBUG (got: %r)' % (_WRITE_ATOMIC_PREVIEW_BYTES, captured_logs))
 
 
 # ---- C. Logging tests (LOGINFO vs LOGDEBUG by channel_count presence) ----

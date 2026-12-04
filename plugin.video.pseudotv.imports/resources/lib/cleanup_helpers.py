@@ -20,6 +20,13 @@ contexts (tests can monkeypatch sys.modules['m3u'] / sys.modules[
 runtime, by the time renderCleanedFiles is reached, all three
 modules are already loaded (m3u/xmltvs/renderers are pulled in
 during addon startup via globals/tasks).
+
+madteevee (imports fork, imports.75): a file whose copy could not be read
+(M3U / XMLTVS `loadFailed`) is not written: the copy holds none of the
+file's content, and writing it would take every channel (or every guide,
+with the kept replay history) off the TV. One ERROR per refused file. The
+guide is written with its own size limit (renderers.GUIDE_SIZE_LIMIT), and
+the results are write_atomic's real ones.
 """
 
 
@@ -27,13 +34,18 @@ def renderCleanedFiles():
     """Load M3U + XMLTV with cleanSelf-on-load, render, write_atomic.
 
     Returns (m3u_written, xml_written) tuple — both bool. False
-    indicates the refuse-empty guard fired (render_m3u / render_xmltv
-    returned None for empty input) and disk content was preserved.
+    indicates nothing was written to that file and its disk content was
+    preserved: the refuse-empty guard fired (render_m3u / render_xmltv
+    returned None for empty input), the file could not be read when it
+    was loaded (imports.75), or write_atomic refused or failed (imports.75;
+    it says why at ERROR).
     """
     from m3u        import M3U
     from xmltvs     import XMLTVS
-    from renderers  import render_m3u, render_xmltv, write_atomic
+    from renderers  import render_m3u, render_xmltv, write_atomic, GUIDE_SIZE_LIMIT
     from globals    import M3UFLEPATH, XMLTVFLEPATH
+    from logger     import log   # imports.75: the refusal lines
+    import xbmc
 
     m3u   = M3U(writable=False)
     xmltv = XMLTVS(writable=False, m3u=m3u)
@@ -47,15 +59,20 @@ def renderCleanedFiles():
                    + len(xmltv.XMLTVDATA.get('recordings') or []))
 
     m3u_written = False
-    _m3u = render_m3u(m3u.M3UDATA)
-    if _m3u is not None:
-        write_atomic(M3UFLEPATH, _m3u, channel_count=station_count)
-        m3u_written = True
+    if getattr(m3u, 'loadFailed', False):
+        log('renderCleanedFiles, %s not written: it could not be read; kept as it is' % (M3UFLEPATH,), xbmc.LOGERROR)
+    else:
+        _m3u = render_m3u(m3u.M3UDATA)
+        if _m3u is not None:
+            m3u_written = bool(write_atomic(M3UFLEPATH, _m3u, channel_count=station_count))
 
     xml_written = False
-    _xml = render_xmltv(xmltv.XMLTVDATA)
-    if _xml is not None:
-        write_atomic(XMLTVFLEPATH, _xml, channel_count=channel_count)
-        xml_written = True
+    if getattr(xmltv, 'loadFailed', False):
+        log('renderCleanedFiles, %s not written: it could not be read; kept as it is' % (XMLTVFLEPATH,), xbmc.LOGERROR)
+    else:
+        _xml = render_xmltv(xmltv.XMLTVDATA)
+        if _xml is not None:
+            xml_written = bool(write_atomic(XMLTVFLEPATH, _xml, channel_count=channel_count,
+                                            size_limit=GUIDE_SIZE_LIMIT))
 
     return m3u_written, xml_written

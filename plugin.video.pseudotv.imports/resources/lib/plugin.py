@@ -170,12 +170,14 @@ class Plugin(object):
     def playLive(self):
         self.log('[%s] playLive, name = %s'%(self.sysInfo.get('chid'), self.sysInfo.get('name')))
         with PROPERTIES.suspendActivity():
+            # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+            # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
             try:    start = int(self.sysInfo.get('start', -1) or -1)
-            except: start = -1
+            except Exception: start = -1
             try:    stop  = int(self.sysInfo.get('stop',  -1) or -1)
-            except: stop  = -1
+            except Exception: stop  = -1
             try:    now   = int(self.sysInfo.get('now',   -1) or -1)
-            except: now   = -1
+            except Exception: now   = -1
             # madteevee: fitem.start/stop fallback for Custom-channel live tunes.
             # When pvr.iptvsimple leaves the tokens {utc}/{utcend}/{duration}
             # un-substituted on a live URL, default.py:61-66 zeroes them to '0'
@@ -190,10 +192,10 @@ class Plugin(object):
             fitem = self.sysInfo.get('fitem') or {}
             if start <= 0:
                 try:    start = int(fitem.get('start') or -1)
-                except: start = -1
+                except Exception: start = -1
             if stop <= 0:
                 try:    stop  = int(fitem.get('stop')  or -1)
-                except: stop  = -1
+                except Exception: stop  = -1
             if now <= 0:
                 now = int(clock_helpers.now())
             # EPG now-cell tune (forward-ported from master fork) — when iptvsimple's PVR EPG

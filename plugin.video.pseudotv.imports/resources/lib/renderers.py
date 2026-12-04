@@ -398,15 +398,29 @@ def _placeable(prog):
 #   - channel_count=None (caller without count context): HARD_CAP only,
 #     graceful default protection.
 #
-# When the limit is exceeded: LOGWARNING + return without writing (disk
+# When the limit is exceeded: LOGERROR + return False without writing (disk
 # content preserved). Mirrors the refuse-empty guards at render_m3u line 109
 # and render_xmltv line 258. Includes the first _WRITE_ATOMIC_PREVIEW_BYTES
-# of the offending payload in the warning so on-disk forensics doesn't need
+# of the offending payload in the line so on-disk forensics doesn't need
 # a debug-level rerun to identify what bloated.
+# madteevee (imports fork, imports.75): the refusal was a WARNING, which Kodi
+# never writes with the add-on's debug logging off, so a refused save left no
+# trace at all; it is an ERROR now (as channels_lock's timeout since
+# imports.69).
 _WRITE_ATOMIC_HARD_CAP_BYTES    = 100 * 1024 * 1024   # 100 MB absolute ceiling
 _WRITE_ATOMIC_FLOOR_BYTES       =   5 * 1024 * 1024   # 5 MB floor (handles low channel counts)
 _WRITE_ATOMIC_BYTES_PER_CHANNEL =   1 * 1024 * 1024   # 1 MB per channel scaling factor
 _WRITE_ATOMIC_PREVIEW_BYTES     =        1024         # 1 KB payload preview on refuse (forensics)
+
+# madteevee (imports fork, imports.75): the guide (pseudotv.xml) is capped at
+# the 100 MB ceiling only. The 1 MB per channel above was calibrated on the
+# playlist (about 2 KB per channel), while a Custom channel's guide takes about
+# 1.7 MB (2026-12-02 review: 13 Custom channels = 22.6 MB of a 44 MB guide);
+# the guide passed only because the small imported channels lent their
+# allowance, and a few more Custom channels or guide days would have made
+# every guide save fail. The playlist keeps the per-channel limit. Guide
+# writers pass write_atomic(..., size_limit=GUIDE_SIZE_LIMIT).
+GUIDE_SIZE_LIMIT = _WRITE_ATOMIC_HARD_CAP_BYTES
 
 
 def _compute_size_limit(channel_count):
@@ -424,7 +438,7 @@ def _compute_size_limit(channel_count):
     return min(_WRITE_ATOMIC_HARD_CAP_BYTES, max(_WRITE_ATOMIC_FLOOR_BYTES, scaled))
 
 
-def write_atomic(target_special_path, content_bytes, channel_count=None):
+def write_atomic(target_special_path, content_bytes, channel_count=None, size_limit=None):
     """Atomic file write under WRITER_LOCK.
 
     imports.12 / writer_lock: serializes concurrent writers (Builder
@@ -442,7 +456,14 @@ def write_atomic(target_special_path, content_bytes, channel_count=None):
     Mirrors today's Tasks._writeAtomic public contract; callers pass
     (target_special_path, content_bytes) plus an OPTIONAL channel_count
     (added imports.42 — see _WRITE_ATOMIC_HARD_CAP_BYTES block comment).
-    No return value.
+
+    madteevee (imports fork, imports.75): returns True only once the file
+    was replaced, False when nothing was written (size refusal, an I/O
+    failure, a writer-lock timeout). Before, it returned nothing and the
+    callers reported a save that never happened as done. The size refusal
+    and the lock timeout are logged at ERROR (they were WARNINGs, which Kodi
+    drops with debug logging off). `size_limit`, when given, replaces the
+    per-channel limit: the guide writers pass GUIDE_SIZE_LIMIT.
 
     imports.42 — `channel_count`:
         Optional. When supplied, used both for:
@@ -457,6 +478,7 @@ def write_atomic(target_special_path, content_bytes, channel_count=None):
         Backward-compatible: existing callers continue to work; they
         just lose the per-channel-cap + INFO logging until updated.
     """
+    written = False
     try:
         with held(ctx='write_atomic[%s]' % os.path.basename(target_special_path)):
             try:
@@ -477,18 +499,25 @@ def write_atomic(target_special_path, content_bytes, channel_count=None):
                 # design (counts pre-render, but render's try/except at
                 # render_m3u line 230 may drop malformed stations) —
                 # that's safer than under-allocating.
-                limit = _compute_size_limit(channel_count)
+                # imports.75: an explicit size_limit (the guide's) wins.
+                limit = size_limit if size_limit is not None else _compute_size_limit(channel_count)
                 if len(content_bytes) > limit:
                     preview = content_bytes[:_WRITE_ATOMIC_PREVIEW_BYTES]
                     try:    preview = preview.decode('utf-8', errors='replace')
                     except Exception: preview = repr(preview)
+                    # madteevee (imports fork, imports.75): the refusal at ERROR
+                    # names the file, the size and the limit; the start of the
+                    # refused content (stream and logo addresses, the box's own
+                    # in x-tvg-url) goes to a DEBUG line of its own, as Kodi's
+                    # error data stays out of the always-written lines (E5;
+                    # 2026-12-05 review: at ERROR every refusal wrote it).
                     _log('write_atomic, REFUSING to write %s — content size %d bytes '
-                         'exceeds limit %d (channel_count=%s). Disk content preserved. '
-                         'First %d bytes of offending payload: %r'
-                         % (target_special_path, len(content_bytes), limit,
-                            channel_count, len(preview), preview),
-                         xbmc.LOGWARNING)
-                    return  # preserve disk content
+                         'exceeds limit %d (channel_count=%s). Disk content preserved.'
+                         % (target_special_path, len(content_bytes), limit, channel_count),
+                         xbmc.LOGERROR)
+                    _log('write_atomic, first %d bytes of the content refused for %s: %r'
+                         % (len(preview), target_special_path, preview), xbmc.LOGDEBUG)
+                    return False  # preserve disk content
 
                 with open(tmp, 'wb') as f:
                     f.write(content_bytes)
@@ -496,6 +525,7 @@ def write_atomic(target_special_path, content_bytes, channel_count=None):
                     try: os.fsync(f.fileno())
                     except OSError: pass
                 os.replace(tmp, real_path)  # atomic on POSIX & Win >= 3.3
+                written = True
                 # imports.42: LOGINFO when channel_count is supplied (the
                 # common case post-imports.42 caller updates), LOGDEBUG
                 # otherwise (backward-compat for any caller without the
@@ -518,4 +548,5 @@ def write_atomic(target_special_path, content_bytes, channel_count=None):
                 except (OSError, NameError): pass
     except WriterTimeout:
         _log('write_atomic, SKIPPED %s (writer lock timeout)' % target_special_path,
-             xbmc.LOGWARNING)
+             xbmc.LOGERROR)
+    return written

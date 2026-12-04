@@ -104,6 +104,25 @@ class Cache(object):
                 self.cache.clr(name)
 
 
+    def getChecked(self, name, checksum=ADDON_VERSION, versioned=True):
+        """madteevee (imports fork, imports.75): get() that tells "couldn't
+        read" apart from "nothing stored": (ok, value). ok is False when
+        cache.db could not be read (busy past its retries, an error; each is
+        logged at ERROR); then value is None and nothing is cleared (busy is
+        not corrupt, unlike get()'s failure path). A disabled cache answers
+        (True, None), as get() answers None. For a caller to whom a failed read
+        must not count as "no value": Settings.getFileCRC, where it counted as
+        "playlist edited" and restarted the channel at episode 1."""
+        if self.disable_cache: return True, None
+        try:
+            ok, value = self.cache.getChecked(name, checksum, versioned)
+            self.log('getChecked, name = %s, ok = %s, value = %s, type = %s' % (name, ok, '%s...'%(str(value)[:128]), type(value).__name__))
+            return ok, value
+        except Exception as e:
+            self.log("getChecked, name = %s failed! %s" % (name, e), xbmc.LOGERROR)
+            return False, None
+
+
     def clr(self, name, wait=15):
         self.log('clr, name = %s' % name)
         self.cache.clr(name)
@@ -204,6 +223,18 @@ class _Cache(object):
         return result
 
 
+    def getChecked(self, endpoint, checksum="", versioned=True):
+        """madteevee (imports fork, imports.75): get() as (ok, value): the
+        memory copy first, then cache.db; ok is False only when the database
+        read itself failed (_readDB)."""
+        checksum = self.getChecksum(checksum, versioned)
+        cur_time = self.getTimestamp(datetime.datetime.now())
+        if self.enable_mem_cache:
+            result = self._getMEM(endpoint, checksum, cur_time)
+            if result is not None: return True, result
+        return self._readDB(endpoint, checksum, cur_time)
+
+
     def set(self, endpoint, data, checksum="", expiration=datetime.timedelta(days=30), versioned=True):
         task_name = "set.%s" % endpoint
         self._busy_tasks.append(task_name)
@@ -260,9 +291,19 @@ class _Cache(object):
 
 
     def _getDB(self, endpoint, checksum, cur_time):
+        return self._readDB(endpoint, checksum, cur_time)[1]
+
+
+    def _readDB(self, endpoint, checksum, cur_time):
+        """madteevee (imports fork, imports.75): _getDB's read as (ok, value).
+        ok is False when the query itself failed (_execute_sql returns None for
+        every failure: busy past its retries, a connect or database error, Kodi
+        closing); otherwise the value is what _getDB always returned (None for
+        nothing stored, expired or another check number)."""
         result     = None
         query      = "SELECT expires, data, checksum FROM cache WHERE id = ?"
         cache_data = self._execute_sql(query, (endpoint,))
+        if cache_data is None: return False, None
         if cache_data:
             cache_data = cache_data.fetchone()
             if cache_data and cache_data[0] > cur_time:
@@ -271,7 +312,7 @@ class _Cache(object):
                         result = FileAccess.loadPICKLE(cache_data[1])
                         if self.enable_mem_cache: self._setMEM(endpoint, checksum, cache_data[0], result)
                     except Exception as e: self.log("_getDB, failed! %s"%(e), xbmc.LOGERROR)
-        return result
+        return True, result
 
 
     def _setDB(self, endpoint, checksum, expires, data):
@@ -355,13 +396,18 @@ class _Cache(object):
         # bubbles up as "this call failed," leaving the cache intact.
         _CORRUPTION_HINTS = ('not a database', 'malformed', 'no such table',
                              'file is encrypted', 'unsupported file format')
+        # madteevee (imports fork, imports.75): every give-up of this call is
+        # logged at ERROR, worded "...this call is given up" (they were
+        # WARNINGs, which Kodi drops with debug logging off, so a failed
+        # read or write of cache.db left no trace). The retry lines stay
+        # WARNINGs, and leaving because Kodi is closing stays silent.
         try:
             connection = sqlite3.connect(self.dbfile, timeout=30, isolation_level=None)
             connection.execute('SELECT * FROM cache LIMIT 1')
         except sqlite3.DatabaseError as e:
             msg = str(e).lower()
             if not any(hint in msg for hint in _CORRUPTION_HINTS):
-                self.log("_execute_sql, DatabaseError preserved (not a corruption signature): %s" % e, xbmc.LOGWARNING)
+                self.log("_execute_sql, DatabaseError preserved (not a corruption signature): %s; this call is given up" % e, xbmc.LOGERROR)
                 return
             self.log("_execute_sql, cache.db appears corrupt (%s); recreating" % e, xbmc.LOGWARNING)
             if FileAccess.exists(self.dbfile):
@@ -370,15 +416,16 @@ class _Cache(object):
                 connection = sqlite3.connect(self.dbfile, timeout=30, isolation_level=None)
                 connection.execute( """CREATE TABLE IF NOT EXISTS cache(id TEXT UNIQUE, expires INTEGER, data TEXT, checksum INTEGER)""")
             except Exception as e:
-                self.log("_execute_sql, recreate after corruption failed: %s" % str(e), xbmc.LOGWARNING)
+                self.log("_execute_sql, recreate after corruption failed: %s; this call is given up" % str(e), xbmc.LOGERROR)
                 return
         except Exception as e:
             # Connect failed for a non-corruption reason (permissions, disk
             # full, SQLite library complaints). Don't delete; let the next
             # call try again.
-            self.log("_execute_sql, connect failed (not deleting): %s" % e, xbmc.LOGWARNING)
+            self.log("_execute_sql, connect failed (not deleting): %s; this call is given up" % e, xbmc.LOGERROR)
             return
 
+        last = None   # imports.75: the last retry's error, for the give-up line below
         while not self.service.monitor.abortRequested() and not retries == LOCK_MAX_FILE_TIMEOUT:
             # imports.54: was `if self.service._shutdown(CPU_CYCLE): break` —
             # a BLOCKING waitForAbort(0.016) before EVERY statement, taxing
@@ -393,12 +440,15 @@ class _Cache(object):
                     else:                      result = connection.execute(query)
                     return result
             except sqlite3.OperationalError as e:
+                last = e
                 retries += 1
                 self.log("_execute_sql, retrying DB commit...", xbmc.LOGWARNING)
                 self.service._sleep(LOCK_MAX_FILE_DELAY)
             except Exception as e:
                 self.log("_execute_sql, connection ERROR ! -- %s" % str(e), xbmc.LOGERROR)
                 break
+        if retries == LOCK_MAX_FILE_TIMEOUT:
+            self.log("_execute_sql, cache.db still busy after %d tries (%s); this call is given up" % (retries, last), xbmc.LOGERROR)
                     
         if connection:
             connection.close()

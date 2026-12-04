@@ -85,9 +85,11 @@ class FLVParser:
             log("FLVParser: Unexpected error: %s"%e)
             return 0
         finally:
+            # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+            # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
             try:
                 self.File.close()
-            except:
+            except Exception:
                 pass
 
 
@@ -96,7 +98,7 @@ class FLVParser:
         try:
             data = self.File.read(3)
             return data == b'FLV' or data == 'FLV'
-        except:
+        except Exception:
             return False
 
 

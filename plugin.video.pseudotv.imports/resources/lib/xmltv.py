@@ -36,10 +36,43 @@ with this software; if not, see <http://www.gnu.org/licenses/>.
 """
 # https://github.com/kodi-pvr/pvr.iptvsimple#supported-m3u-and-xmltv-elements
 
+import threading
+import loopguard_helpers   # madteevee (imports fork, imports.75): describe + the once-per-cause memory
+
 from globals               import *
 
 # The Python-XMLTV version
 VERSION = "1.4.4_PSEUDOTV"
+
+# madteevee (imports fork, imports.75): the characters XML 1.0 forbids in a
+# document (its Char production: everything below 0x20 except tab, newline and
+# carriage return; the surrogates; U+FFFE and U+FFFF). ElementTree writes them
+# as they are, and then every XML reader, this add-on's own included, rejects
+# the WHOLE guide ("not well-formed"); a lone surrogate (it can come from a
+# JSON-RPC text) is written as a character reference (&#55357;, ElementTree's
+# xmlcharrefreplace), which every XML reader rejects as well ("reference to
+# invalid character number"), so the guide is saved and then reads as broken.
+# One stray vertical tab in a library plot was enough (2026-12-02 review, E3). The Writer drops them from every text and
+# attribute it writes; output for clean data is byte-identical. A str pattern
+# (render_xmltv holds no bytes constant).
+_XML_ILLEGAL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
+
+def _xml_text(value):
+    """A text value with the characters XML forbids removed; anything that is
+    not a str is returned as it is (the Writer converts or rejects it)."""
+    if isinstance(value, str): return _XML_ILLEGAL.sub('', value)
+    return value
+
+
+# madteevee (imports fork, imports.75): the distinct guide read errors this
+# session has written at ERROR (read_error): each cause once, repeats at DEBUG.
+# One load parses the file three times (read_data, read_channels,
+# read_programmes) and the guide is loaded several times a pass, so an
+# unreadable file would otherwise repeat the same line many times a minute.
+# The lock: loads run on several threads.
+_READ_ERRORS      = loopguard_helpers.Failures()
+_READ_ERRORS_LOCK = threading.Lock()
 
 # The date format used in XMLTV (the %Z will go away in 0.6)
 locale           = DEFAULT_ENCODING  #'utf-8'
@@ -251,14 +284,28 @@ def escape_xml_string(text):
   return escape(text)
 
 def read_error(msg, fp, e):
-    try:
-        line   = int(e.args[0].split(':')[0].split('line ')[1])
-        column = int(e.args[0].split(':')[1].split('column ')[1])
-        log(f"{msg}, Error at line: {line}, column: {column}")
-        try:    lines = fp.readlines()
-        except Exception: lines = []
-        if len(lines) >= line: log(f"{msg}, Line {line}: {lines[line-1].strip()}")
-    except Exception: log(f"{msg}, {e}")
+    """madteevee (imports fork, imports.75): a guide that can't be read or
+    parsed is written at ERROR, the first time each cause (its class and text)
+    comes this session; repeats go to DEBUG (the three parses of one load give
+    one line). It was a DEBUG line, so with debug logging off the guide could
+    be treated as empty and saved over with no trace. The old attempt to show
+    the bad line re-read `fp`, which the failed parse had already read to its
+    end, so it never showed anything: dropped. `fp` stays in the signature."""
+    with _READ_ERRORS_LOCK:
+        first = _READ_ERRORS.first(loopguard_helpers.describe(e))
+    log('%s, the guide could not be read: %s' % (msg, loopguard_helpers.describe(e)),
+        xbmc.LOGERROR if first else xbmc.LOGDEBUG)
+
+def _parse_root(fp):
+    """imports.75: the root element of the guide in `fp` (a file object, read
+    whole, or a path for ETparse), or None when the file is empty (a missing
+    file reads as empty through Kodi's VFS). A read or parse error raises. The
+    text is a local here, so it is freed as soon as the tree is built."""
+    if hasattr(fp, 'read'):
+        text = fp.read()
+        if not text: return None
+        return fromstring(text, parser=XMLParser(encoding=locale))
+    return ETparse(fp, parser=XMLParser(encoding=locale)).getroot()
 
 def read_data(fp=None, tree=None):
     """
@@ -266,17 +313,22 @@ def read_data(fp=None, tree=None):
 
     Get the source and other info from file object fp or the ElementTree
     'tree'
+
+    madteevee (imports fork, imports.75): an empty file (a missing one reads
+    as empty through Kodi's VFS) gives {}; a file that can't be read or
+    parsed gives None (it gave {}, the same answer as an empty file, so a
+    broken guide was taken for an empty one). Only XMLTVS loads call this.
     """
     if fp:
         try:
             d = {}
-            if hasattr(fp, 'read'): tree = fromstring(fp.read(), parser=XMLParser(encoding=locale))
-            else:                   tree = ETparse(fp, parser=XMLParser(encoding=locale)).getroot()
+            tree = _parse_root(fp)
+            if tree is None: return {}
             set_attrs(d, tree, ('date', 'source-info-url', 'source-info-name', 'source-data-url', 'generator-info-name', 'generator-info-url'))
             return d
         except Exception as e:
             read_error('read_data', fp, e)
-            return {}
+            return None
 
 def read_channels(fp=None, tree=None):
     """
@@ -284,12 +336,15 @@ def read_channels(fp=None, tree=None):
 
     Return a list of channel dictionaries from file object 'fp' or the
     ElementTree 'tree'
+
+    imports.75: [] for an empty file; None when it can't be read or parsed
+    (see read_data).
     """
     if fp:
         try:
             channels = []
-            if hasattr(fp, 'read'): tree = fromstring(fp.read(), parser=XMLParser(encoding=locale))
-            else:                   tree = ETparse(fp, parser=XMLParser(encoding=locale)).getroot()
+            tree = _parse_root(fp)
+            if tree is None: return []
             for elem in tree.findall('channel'):
                 channel = elem_to_channel(elem) 
                 try: channel['icon'] = [{'src': elem.findall('icon')[0].get('src')}]
@@ -300,23 +355,26 @@ def read_channels(fp=None, tree=None):
             return channels
         except Exception as e:
             read_error('read_channels', fp, e)
-            return []
-            
+            return None
+
 def read_programmes(fp=None, tree=None):
     """
     read_programmes(fp=None, tree=None) -> list
 
     Return a list of programme dictionaries from file object 'fp' or the
     ElementTree 'tree'
+
+    imports.75: [] for an empty file; None when it can't be read or parsed
+    (see read_data).
     """
     if fp:
         try:
-            if hasattr(fp, 'read'): tree = fromstring(fp.read(), parser=XMLParser(encoding=locale))
-            else:                   tree = ETparse(fp, parser=XMLParser(encoding=locale)).getroot()
+            tree = _parse_root(fp)
+            if tree is None: return []
             return [elem_to_programme(elem) for elem in tree.findall('programme')]
         except Exception as e:
             read_error('read_programmes', fp, e)
-            return []
+            return None
             
 def parseExternalSource(source, channel_id_filter=None, log_callback=None, strict=False):
     """
@@ -468,7 +526,7 @@ class Writer:
         self.root = Element('tv')
         for attr in self.data:
             if self.data[attr]:
-                self.root.set(attr, self.data[attr])
+                self.root.set(attr, _xml_text(self.data[attr]))   # imports.75: see _XML_ILLEGAL
 
     def setattr(self, node, attr, value):
         """
@@ -481,11 +539,12 @@ class Writer:
         # when the whole document is serialised, so one programme with a
         # None/int catchup-id or stop used to make render_xmltv replace the
         # entire guide with an empty '<tv/>'. Text values are unchanged.
+        # imports.75: minus the characters XML forbids (_XML_ILLEGAL).
         if value is None:
             return
         if not isinstance(value, str):
             value = str(value)
-        node.set(attr, value)
+        node.set(attr, _xml_text(value))
 
     def settext(self, node, text, with_lang=True):
         """
@@ -493,18 +552,21 @@ class Writer:
 
         Set 'node's text content to 'text'
         """
+        # imports.75: texts and their lang without the characters XML forbids
+        # (_XML_ILLEGAL); a value that is not text is left to ElementTree, as
+        # before.
         if with_lang:
             if text[0] == None:
                 node.text = ''
             else:
-                node.text = text[0]
+                node.text = _xml_text(text[0])
             if text[1]:
-                node.set('lang', text[1])
+                node.set('lang', _xml_text(text[1]))
         else:
             if text == None:
                 node.text = ''
             else:
-                node.text = text
+                node.text = _xml_text(text)
 
     def seticons(self, node, icons):
         """

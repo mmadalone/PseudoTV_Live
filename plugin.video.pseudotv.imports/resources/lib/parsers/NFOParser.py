@@ -54,9 +54,14 @@ class NFOParser:
         log("NFOParser: determineLength, file = %s, nfo = %s"%(filename, fleName))
         
         try:
-            File = FileAccess.open(fleName, "rb")
-            dom = parse(File)
-            File.close()
+            # madteevee (imports fork, imports.75): the whole .nfo in one read,
+            # then parsed. minidom's parse(file) reads 16 KB pieces, and Kodi's
+            # File.read refuses a piece that ends inside an accented letter (it
+            # decodes each piece strictly; 'rb' changes nothing there: the
+            # add-on's VFSFile always opens for reading as text). The stream
+            # closes the file on a parse error too.
+            with FileAccess.stream(fleName, "rb") as File:
+                dom = parseString(File.read())
         except IOError as e:
             log("NFOParser: Unable to open the file %s: %s"%(fleName, e), xbmc.LOGERROR)
             return 0

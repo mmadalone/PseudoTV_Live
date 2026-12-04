@@ -71,8 +71,10 @@ if __name__ == '__main__':
                     for k, tmpl in _TEMPLATES.items():
                         if sysInfo.get(k) == tmpl:
                             sysInfo[k] = '' if k == 'vid' else '0'
+                # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+                # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
                 try:    fitem, nitem = LISTITEMS.buildDictListItem(sys.listitem), {}
-                except: fitem, nitem = Globals._decodePlot(Globals._getInfoLabel('Plot')), Globals._decodePlot(Globals._getInfoLabel('NextPlot'))
+                except Exception: fitem, nitem = Globals._decodePlot(Globals._getInfoLabel('Plot')), Globals._decodePlot(Globals._getInfoLabel('NextPlot'))
                 chid, vid   = (sysInfo.get("chid")  or fitem.get('citem',{}).get('id')), FileAccess._decodeString(sysInfo.get("vid",""))
                 name, title = (Globals._unquoteString(sysInfo.get("name",'')) or Globals._getInfoLabel('ChannelName')), (Globals._unquoteString(sysInfo.get('title','')) or Globals._getInfoLabel('label'))
                 # madteevee (imports fork, imports.63): start/stop decoded from the

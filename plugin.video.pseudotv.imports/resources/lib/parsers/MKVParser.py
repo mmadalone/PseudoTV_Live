@@ -55,9 +55,11 @@ class MKVParser:
             log(traceback.format_exc(), xbmc.LOGERROR)
             return 0
         finally:
+            # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+            # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
             try:
                 self.File.close()
-            except:
+            except Exception:
                 pass
         
 

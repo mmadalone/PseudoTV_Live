@@ -18,6 +18,7 @@
 #
 # -*- coding: utf-8 -*-
 import codecs, shutil, errno, threading
+import io
 
 from variables   import *
 from logger      import log
@@ -25,8 +26,36 @@ from logger      import log
 #constants 
 DEFAULT_ENCODING = "utf-8"
 
+
+# madteevee (imports fork, imports.75): the hidden data in a guide description
+# ([COLOR item="..."][/COLOR], Globals._encodePlot) is a compressed pickle, and
+# a pickle can name any Python function for the unpickler to call. The add-on
+# writes that marker only on its own Custom programmes, but it decodes it from
+# whatever programme the TV shows (the restart and replay-end checks, the
+# context menu), imported ones included, whose text comes from the internet: a
+# crafted description could have run code inside Kodi (2026-12-02 review, F1).
+# That path now unpacks plain data only: the "Restricting Globals" pattern of
+# Python's pickle documentation with nothing allowed. find_class is called
+# only for the opcodes that name an object (GLOBAL, STACK_GLOBAL, EXT*); the
+# add-on's own payloads are protocol-4 dicts of plain values that name none
+# (all 5,615 in the guide on 2026-12-02), so they decode exactly as before and
+# at the same C speed. Every other pickle reader (cache.db, the memory cache,
+# window properties, the player's info, 'vid') is unchanged.
+class _RefusedGlobal(pickle.UnpicklingError):
+    """The data named an object to build (its 'module.name', cut to 80 characters)."""
+
+
+class _PlainUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        raise _RefusedGlobal(repr('%s.%s' % (module, name))[:80])
+
+
 class FileAccess(object):
-    
+    # imports.75: whether loadPlainPICKLE has written its refusal at ERROR this
+    # session (once; later refusals go to DEBUG), and the lock around that.
+    _plainRefusalLogged = False
+    _plainRefusalLock   = threading.Lock()
+
     @staticmethod
     def _getMD5(text):
         if not isinstance(text, (str, bytes, bytearray)): text = FileAccess.dumpPICKLE(text)
@@ -47,7 +76,9 @@ class FileAccess(object):
 
 
     @staticmethod
-    def _decodeString(text='', encoding=DEFAULT_ENCODING):
+    def _decodeString(text='', encoding=DEFAULT_ENCODING, plain=False):
+        # imports.75: plain=True (the guide-description path, Globals._decodePlot)
+        # unpacks plain data only (loadPlainPICKLE); every other caller unchanged.
         try:
             if not text: return ""
             if isinstance(text, str) and '%' in text: text = urllib.parse.unquote(text)
@@ -55,7 +86,9 @@ class FileAccess(object):
             missing_padding = len(text) % 4
             if missing_padding: text += b'=' * (4 - missing_padding)
             decompressed = zlib.decompress(base64.b64decode(text))
-            if decompressed.startswith(b'\x80'): return FileAccess.loadPICKLE(decompressed)
+            if decompressed.startswith(b'\x80'):
+                if plain: return FileAccess.loadPlainPICKLE(decompressed)
+                return FileAccess.loadPICKLE(decompressed)
             return decompressed.decode(encoding)
         except (UnicodeDecodeError, zlib.error, base64.binascii.Error) as e:
             log(f"_decodeString failed to decompress/decode! {e}", xbmc.LOGERROR)
@@ -89,7 +122,32 @@ class FileAccess(object):
         except Exception as e:
             log('FileAccess: loadPICKLE failed! %s'%(e), xbmc.LOGERROR)
             return None
-        
+
+
+    @staticmethod
+    def loadPlainPICKLE(item=b""):
+        """madteevee (imports fork, imports.75): loadPICKLE for data from a
+        guide description: plain values only (see _PlainUnpickler). Data that
+        names an object to build is not unpacked: None, and an ERROR line the
+        first time this session (later ones at DEBUG), naming what it asked
+        for. Other undecodable data gives None as loadPICKLE does (a damaged
+        pickle silently, anything else at ERROR)."""
+        try:
+            if not item: return None
+            return _PlainUnpickler(io.BytesIO(item)).load()
+        except _RefusedGlobal as e:
+            with FileAccess._plainRefusalLock:
+                first = not FileAccess._plainRefusalLogged
+                FileAccess._plainRefusalLogged = True
+            log('FileAccess: loadPlainPICKLE, a guide description held hidden data naming %s; not unpacked%s'
+                % (e, ' (written once per session)' if first else ''), xbmc.LOGERROR if first else xbmc.LOGDEBUG)
+            return None
+        except pickle.UnpicklingError:
+            return None
+        except Exception as e:
+            log('FileAccess: loadPlainPICKLE failed! %s'%(e), xbmc.LOGERROR)
+            return None
+
         
     @staticmethod
     def dumpJSON(item={}, fle=None, idnt=None, sortkey=False, separators=(',', ':')):
@@ -440,8 +498,23 @@ class FileAccess(object):
 
 
 class VFSFile(object):
-    monitor = MONITOR()
-    
+    # madteevee (imports fork, imports.75): reads pass Kodi's own answers on.
+    # Kodi's xbmcvfs.File.read(n) reads n BYTES and decodes them strictly as
+    # UTF-8 (xbmc/interfaces/legacy/File.h read -> File.cpp readBytes; 0, or
+    # more than the file holds, reads the rest of the file). A piece that ends
+    # inside an accented letter ("é" is two bytes) is refused. readlines read
+    # 1,024-byte pieces and, on that refusal, fell back to raw bytes it could
+    # not join: the whole playlist read as empty, every own channel vanished
+    # from the TV and was rebuilt from episode 1 (2026-12-02 review, E2). Now
+    # read() is the whole file decoded in one piece and readlines splits it;
+    # a file that is not UTF-8 raises, and each caller reports it (M3U marks
+    # its copy "load failed"). The bytes fallback (it returned the NEXT piece
+    # as a bytearray, the failed one being used up), the chunked readline /
+    # read_in_chunks (unused elsewhere; they also stopped silently while Kodi
+    # was closing) and their monitor are gone. A count still reads exactly
+    # that many bytes, decoded strictly, for the media parsers' 4-letter
+    # tags; 'rb' stays a text read, as before (those parsers compare text).
+
     def __init__(self, filename, mode):
         if mode == 'w':
             if not FileAccess.exists(filename): 
@@ -456,10 +529,12 @@ class VFSFile(object):
 
 
     def read(self, bytes=0):
-        try:              return self.currentFile.read(bytes)
-        except Exception: return self.currentFile.readBytes(bytes)
-        
-        
+        """0 (the default): the rest of the file, decoded in one piece; a count:
+        exactly that many bytes, decoded strictly (Kodi's File.read). A decode
+        error raises UnicodeDecodeError (imports.75: no bytes fallback)."""
+        return self.currentFile.read(bytes)
+
+
     def readBytes(self, bytes=0):
         return self.currentFile.readBytes(bytes)
         
@@ -488,24 +563,10 @@ class VFSFile(object):
         
 
     def readlines(self):
-        try:    return ''.join(list(self.readline())).split('\n')
-        except Exception: return self.read().split('\n')
-
-
-    def readline(self):
-        try:
-            for line in self.read_in_chunks():
-                yield line
-        except Exception as e:
-            log("VFSFile: readline, failed! %s"%e, xbmc.LOGERROR)
-        
-
-    def read_in_chunks(self, chunk_size=1024):
-        """Lazy function (generator) to read a file piece by piece."""
-        while not self.monitor.abortRequested():
-            data = self.read(chunk_size)
-            if not data: break
-            yield data
+        """The rest of the file split at each '\\n' (the same list as before:
+        no line keeps its '\\n'; a '\\r' stays). Raises when it can't be read
+        or decoded (imports.75: read in one piece, see the class comment)."""
+        return self.read().split('\n')
 
 
 class FileLock(object):

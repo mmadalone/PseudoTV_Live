@@ -914,18 +914,23 @@ def test_commitsync_merge_error_writes_nothing(env, monkeypatch):
     assert env.path.read_bytes() == before
 
 
-def test_setchannels_merge_error_still_writes_the_given_list(env, monkeypatch):
-    """Pinned until imports.71 removes it: setChannels' fallback after a merge
-    error writes the list as given (with a WARNING)."""
+def test_setchannels_merge_error_writes_nothing(env, monkeypatch):
+    """imports.75 (a deliberate edit; it pinned the old fallback, "until imports.71
+    removes it"): a merge error writes nothing, the rule commitSync has had since
+    imports.69, and says so at ERROR. The fallback wrote the list as given (with a
+    WARNING): Builder's session-old copy undid dashboard edits and brought deleted
+    channels back, and the Channel Manager's Custom-only list wiped every import."""
     _write(env.path, channels=[_rec(CUSTOM_A, 1), _imp('TVE', 'one', 10)], imports=[SYNCED])
     ch = _open(env.path)
+    before = env.path.read_bytes()
 
     def broken(*a, **k):
         raise RuntimeError('merge failed')
     monkeypatch.setattr(Channels, '_mergeRecords', staticmethod(broken))
-    assert ch.setChannels([_rec(CUSTOM_B, 2)], modified_ids={CUSTOM_B}) is True
-    assert _ids(env.path) == {CUSTOM_B} and _disk(env.path)['imports'] == [SYNCED]
-    assert _logged(env, 'falling back to direct write', xbmc.LOGWARNING)
+    assert ch.setChannels([_rec(CUSTOM_B, 2)], modified_ids={CUSTOM_B}) is False
+    assert env.path.read_bytes() == before
+    assert _logged(env, 'setChannels, the merge failed (merge failed); nothing written', xbmc.LOGERROR)
+    assert not _logged(env, 'falling back to direct write', xbmc.LOGWARNING)
 
 
 # ================================================================ the "never re-create" rule (moved from imports.71)

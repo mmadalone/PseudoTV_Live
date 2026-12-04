@@ -67,8 +67,18 @@ Kodi's own rules (tests/fixtures/font13_play_regular_29.json):
     Python types their arguments take (a float size raises TypeError in Kodi: the card would never show).
 Anything they don't model raises NotImplementedError.
 
-Nothing here imports Kodi or a Kodi stub; the only files read are the add-on's own sources and the font
-fixture.
+imports.75: files as Kodi 21.3 reads them. The playlist reader asked for 1,024-byte pieces; Kodi reads that
+many BYTES and decodes them strictly, so a piece that ended inside an accented letter ("é" is two bytes) was
+refused, and the add-on's fallback then read the whole playlist as empty (2026-12-02 review, E2). The
+repo-root xbmcvfs stub opens files as Python text and counts characters, so no test could see it:
+  - FaithfulFile: xbmcvfs.File opened for reading over a file on disk, with Kodi's rules (File.h read,
+    File.cpp readBytes): read(n) is n bytes decoded strictly, used up even when the decode fails; read()
+    is the rest of the file; a file that can't be opened reads as empty; seek, tell, size, close.
+  - install_files: xbmcvfs.File builds FaithfulFile objects for reading, for one test.
+Anything they don't model raises NotImplementedError.
+
+Nothing here imports Kodi or a Kodi stub; the only files read are the add-on's own sources, the font
+fixture, and (imports.75) the files a test opens through FaithfulFile.
 """
 import ast
 import collections
@@ -848,6 +858,105 @@ def lib_strings(path=STRINGS_PO):
             elif line.startswith('msgstr') and current is not None:
                 found[current], current, field = text, None, None
     return found
+
+
+# ================================================================ imports.75: files as Kodi 21.3 reads them
+# xbmcvfs.File in Kodi 21.3's Python API (xbmc/interfaces/legacy/File.h and File.cpp, paths relative to Kodi's
+# source tree). The binding turns read()'s String into a str with PyUnicode_FromStringAndSize
+# (xbmc/interfaces/swig/typemaps/python.string.outtm), which decodes UTF-8 strictly: a piece that ends inside a
+# letter raises UnicodeDecodeError, after its bytes were read.
+
+class FaithfulFile(object):
+    """xbmcvfs.File(path) opened for reading, over the file at `real_path` on disk, as Kodi 21.3 reads it:
+      - the constructor never raises: Kodi ignores CFile::Open's answer, so a file it can't open reads as
+        empty (CFile::GetLength is 0, Read fails); size() is then 0, tell() and seek() -1;
+      - readBytes(n) reads n bytes from the position into a bytearray (File.cpp readBytes: 0, or more than
+        the file's length, means the length, so from a later position it reads to the end); the bytes are
+        used up whatever the caller does with them;
+      - read(n) is readBytes(n) decoded as UTF-8, strictly (see above), so read() is the rest of the file;
+      - seek(offset, whence=0) (SEEK_SET / SEEK_CUR / SEEK_END), tell(), size(), close(), and the with
+        statement (Kodi 19 and later close on exit).
+    A write mode (Kodi opens a mode starting with 'w' for writing), anything after close() and any other
+    call raise NotImplementedError: not modelled. It never waits. `reads` records (bytes asked, bytes
+    given) for the tests."""
+
+    def __init__(self, real_path, mode=None):
+        if mode and str(mode).startswith('w'):
+            raise NotImplementedError('FaithfulFile: writing is not modelled (mode %r)' % (mode,))
+        self.path   = real_path
+        self.closed = False
+        self.reads  = []
+        self._pos   = 0
+        try:
+            with open(real_path, 'rb') as fh:
+                self._data = fh.read()
+        except OSError:
+            self._data = None   # Kodi: the open failed, silently
+
+    def _usable(self, what):
+        if self.closed: raise NotImplementedError('FaithfulFile: %s after close() is not modelled' % (what,))
+
+    def readBytes(self, numBytes=0):
+        self._usable('readBytes')
+        if self._data is None:
+            self.reads.append((numBytes, 0))
+            return bytearray()
+        size = len(self._data)
+        if not numBytes or numBytes > size: numBytes = size
+        chunk = self._data[self._pos:self._pos + numBytes]
+        self._pos += len(chunk)
+        self.reads.append((numBytes, len(chunk)))
+        return bytearray(chunk)
+
+    def read(self, numBytes=0):
+        return bytes(self.readBytes(numBytes)).decode('utf-8')   # strict, as the binding
+
+    def size(self):
+        self._usable('size')
+        return 0 if self._data is None else len(self._data)
+
+    def tell(self):
+        self._usable('tell')
+        return -1 if self._data is None else self._pos
+
+    def seek(self, seekBytes, iWhence=0):
+        self._usable('seek')
+        if self._data is None: return -1
+        if iWhence not in (0, 1, 2): raise NotImplementedError('FaithfulFile: seek whence %r is not modelled' % (iWhence,))
+        target = (0, self._pos, len(self._data))[iWhence] + seekBytes
+        if target < 0: return -1
+        self._pos = target
+        return target
+
+    def close(self):
+        self.closed = True
+
+    def write(self, buffer):
+        raise NotImplementedError('FaithfulFile: writing is not modelled')
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+
+def install_files(monkeypatch, xbmcvfs_module):
+    """For one imports.75 test: xbmcvfs.File opens a FaithfulFile for reading, over the file the stub's own
+    translatePath gives for the path; a write mode still gets the stub's File (writing is not what these
+    stand-ins model: the add-on's FileLock and genre writes go through it). monkeypatch undoes it. Returns
+    the list of FaithfulFile objects opened, in order. The test passes the stub module in: this module
+    imports no Kodi stub."""
+    opened, stub_file = [], xbmcvfs_module.File
+
+    def File(filepath, mode=None):
+        if mode and str(mode).startswith('w'): return stub_file(filepath, mode)
+        handle = FaithfulFile(xbmcvfs_module.translatePath(filepath), mode)
+        opened.append(handle)
+        return handle
+    monkeypatch.setattr(xbmcvfs_module, 'File', File)
+    return opened
 
 
 # ================================================================ imports.72: text as Kodi 21.3 draws it

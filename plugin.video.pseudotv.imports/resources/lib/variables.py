@@ -41,6 +41,20 @@ LIBRARYFLEPATH      = os.path.join(USER_LOC,LIBRARYFLE)
 SERVERFLEPATH       = os.path.join(USER_LOC,SERVERFLE)
 AUTOTUNEFLEPATH     = os.path.join(USER_LOC,AUTOTUNEFLE)
 
+# madteevee (imports fork, imports.75): the hidden-data marker Globals._encodePlot
+# appends to a Custom programme's description; _decodePlot reads it and
+# _stripPlotPayload removes it from imported descriptions (imports.py).
+PLOT_PAYLOAD_RE     = re.compile(r'\[COLOR item=\"(.+?)\"]\[/COLOR]')
+# madteevee (imports fork, imports.75): the marker's two ends, for the linear pass
+# of Globals._dropPlotPayloads (the regex above takes time growing with the square
+# of a line's length when it holds many openings and no end: 2.9 s for 64 KB, in the
+# import sync, for every such programme; 2026-12-05 review), and how many passes
+# _stripPlotPayload makes before it defuses what is left. Private names: kept out of
+# the modules that star-import this one.
+_PLOT_PAYLOAD_OPEN   = '[COLOR item="'
+_PLOT_PAYLOAD_CLOSE  = '"][/COLOR]'
+_PLOT_PAYLOAD_PASSES = 8
+
 class Globals:
     @staticmethod
     def _getProperty(key, default=''):
@@ -91,10 +105,14 @@ class Globals:
         #     decode broadcastnow.plot from those cached entries — citem.id is missing,
         #     no PVR item is found, and channel tunes silently no-op.
         # Returns {} for any decode failure or unrecognised payload.
+        # madteevee (imports fork, imports.75): plain=True -- the description
+        # can come from an internet feed, so its hidden data is unpacked as
+        # plain values only (FileAccess.loadPlainPICKLE); data that names an
+        # object to build is refused ({} here, one ERROR line per session).
         if isinstance(text, str):
-            plot = re.search(r'\[COLOR item=\"(.+?)\"]\[/COLOR]', text)
+            plot = PLOT_PAYLOAD_RE.search(text)
             if plot:
-                decoded = FileAccess._decodeString(plot.group(1))
+                decoded = FileAccess._decodeString(plot.group(1), plain=True)
                 if isinstance(decoded, dict): return decoded
                 if isinstance(decoded, str) and decoded:
                     try:
@@ -104,7 +122,53 @@ class Globals:
                     except Exception:
                         pass
         return {}
-        
+
+    @staticmethod
+    def _dropPlotPayloads(text):
+        """madteevee (imports fork, imports.75): one pass of
+        PLOT_PAYLOAD_RE.sub('', text), in time linear in the text's length
+        (2026-12-05 review): from left to right, each marker opening with the
+        first end after at least one character on its line is cut out, and the
+        pass goes on after that end. An opening with no end on its line is
+        skipped with the rest of that line: no later opening on it has one
+        either (the regex tried each such opening up to the line's end, which
+        made a line of many openings take time growing with its square)."""
+        parts, kept_from, at, line_end = [], 0, 0, -1
+        while True:
+            start = text.find(_PLOT_PAYLOAD_OPEN, at)
+            if start < 0: break
+            body = start + len(_PLOT_PAYLOAD_OPEN)
+            if line_end < body:                      # the end of the opening's line (no newline: the text's end)
+                line_end = text.find('\n', body)
+                if line_end < 0: line_end = len(text)
+            end = text.find(_PLOT_PAYLOAD_CLOSE, body + 1, line_end)
+            if end < 0:
+                at = line_end + 1
+                continue
+            parts.append(text[kept_from:start])
+            kept_from = at = end + len(_PLOT_PAYLOAD_CLOSE)
+        parts.append(text[kept_from:])
+        return ''.join(parts)
+
+    @staticmethod
+    def _stripPlotPayload(text):
+        """madteevee (imports fork, imports.75): `text` without the hidden-data
+        marker (PLOT_PAYLOAD_RE), for descriptions that come from outside the
+        add-on (imports.py strips each imported programme's). Removed until
+        none is left: taking one out can join the text around it into a new
+        one. Anything that is not text, or holds no marker, is returned as it
+        is. Each pass is linear (_dropPlotPayloads); a text that still forms
+        new markers after _PLOT_PAYLOAD_PASSES passes is crafted, and what is
+        left of any opening is defused in one more linear step: its quote
+        becomes an apostrophe, the same length, so no new opening can form
+        (2026-12-05 review: nested fragments took one pass each)."""
+        if not isinstance(text, str) or '[COLOR item=' not in text: return text
+        for _ in range(_PLOT_PAYLOAD_PASSES):
+            stripped = Globals._dropPlotPayloads(text)
+            if stripped == text: return text
+            text = stripped
+        return text.replace(_PLOT_PAYLOAD_OPEN, "[COLOR item='")
+
     @staticmethod
     def _escapeString(text, table=HTML_ESCAPE):
         return escape(text,table)

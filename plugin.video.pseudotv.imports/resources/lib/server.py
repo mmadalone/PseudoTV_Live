@@ -32,6 +32,8 @@ from six.moves.socketserver    import ThreadingMixIn
 import picture_helpers # madteevee (imports fork, imports.66): show pictures in the guide (per-channel Auto / Show / Hide)
 import importcfg_helpers # madteevee (imports fork, imports.69): the import-save rules behind POST /imports.json
 from kick_helpers               import set_kick, RENDER_ONLY_KICK # madteevee (imports fork, imports.69): merged "sync the imports now" kicks
+from logger                     import notice # madteevee (imports fork, imports.75): a line Kodi's log always gets (HTTP.notice)
+import loopguard_helpers # madteevee (imports fork, imports.75): which failed starts of the web server reach Kodi's log (HTTP.run)
 #todo proper REST API to handle server/client communication incl. sync/update triggers.
 #todo incorporate experimental webserver UI to master branch.
 
@@ -39,6 +41,17 @@ ZEROCONF_SERVICE      = "_xbmc-jsonrpc-h._tcp.local."
 COMPRESSION_THRESHOLD = 1024  # 1 KB
 CHUNK_SIZE            = 4096 #4 KB
 SERVER_STARTED_AT     = time.time()   # Step 6 Phase 5 (madteevee): uptime baseline. Module load == addon (re)start.
+# madteevee (imports fork, imports.75): a web server start that fails is tried again (HTTP.run),
+# after a pause that doubles: 30 s, 1, 2 and 4 min, then every 5 min (this many waits of 15 s
+# on the service's _shutdown, so Kodi closing or the service stopping ends a pause within 15 s).
+# Before, one failure ended the HTTP thread, and nothing started it again until Kodi restarted:
+# no dashboard, and IPTV Simple could no longer fetch the playlist and the guide (2026-12-02
+# review, A8). Meanwhile the status says Offline (one pop-up), each distinct cause is logged at
+# ERROR once (repeats at DEBUG), and the start that follows failures writes one always-written
+# line (HTTP.notice). A server object of a failed try only gets server_close(), which releases
+# its socket: shutdown() would wait for ever for a serve_forever that never ran. HTTP.start
+# stays set the whole time, so no second start runs beside it.
+HTTP_RETRY_STEPS_MAX  = 20
 
 # Perf (madteevee): simple module-level caches for expensive endpoints.
 # Map key → (timestamp, value). Cleared on module reload (Kodi restart).
@@ -629,6 +642,7 @@ class MyHandler(BaseHTTPRequestHandler):
                                 _overridden_keys.append('rules')
                         channels = Channels(writable=True)
                         ch_list = list(channels.getChannels() or [])
+                        bumped_imports = 0 # madteevee (imports fork, imports.75): imported channels bumped below (kick after the save)
                         # Conflict-bump same as edit: cascade other channels out of the way
                         for c in ch_list:
                             if c.get('number') == number:
@@ -639,6 +653,13 @@ class MyHandler(BaseHTTPRequestHandler):
                                 while n in taken: n += 1
                                 c['number'] = n
                                 c['assigned_number'] = n
+                                # madteevee (imports fork, imports.75): the bumped channel's
+                                # new number reaches the TV too (as in the Edit window's
+                                # renumber): an enabled Custom channel gets metadata_changed, an
+                                # imported one is re-rendered by the import sync (kicked after
+                                # the save).
+                                if c.get('import_source'):     bumped_imports += 1
+                                elif c.get('enabled', True):   c['metadata_changed'] = True
                         # Build the new channel record from the template
                         citem = channels.getTemplate()
                         citem['name']     = name
@@ -661,6 +682,10 @@ class MyHandler(BaseHTTPRequestHandler):
                         ch_list.append(citem)
                         channels.setChannels(channels=ch_list)
                         del channels
+                        # imports.75: a bumped imported channel is re-rendered by the
+                        # import sync (a merged kick, not gated by defer_kick: the
+                        # Save's adds end with no /imports/refresh.json of their own).
+                        if bumped_imports: set_kick(PROPERTIES, 'all')
                         # Step 6 Phase 9 (madteevee): defer_kick=true suppresses the
                         # chkChanged kick so a batch of adds collapses to ONE Builder run
                         # instead of N. Caller (imports.html Save handler) sends
@@ -770,6 +795,7 @@ class MyHandler(BaseHTTPRequestHandler):
                             del channels
                             self.send_error(400, "use /imports/channel/edit.json for type='import' channels"); return
                         cascaded = 0
+                        bumped_imports = 0 # madteevee (imports fork, imports.75): imported channels the renumber bumped (kick below)
                         # Coerce list-shaped fields (path stored as list, group too).
                         if 'path'  in fields and not isinstance(fields['path'],  list): fields['path']  = [fields['path']]
                         if 'group' in fields and not isinstance(fields['group'], list):
@@ -792,6 +818,7 @@ class MyHandler(BaseHTTPRequestHandler):
                         # rewrite fields['logo']). Use type-correct values
                         # — bool coercion above has already normalized
                         # enabled/radio/favorite from the JSON wire format.
+                        was_enabled = bool(target.get('enabled', True)) # imports.75: the re-enable rule below (no key reads as on)
                         actually_changed = {k for k, v in fields.items() if target.get(k) != v}
                         for k, v in fields.items():
                             target[k] = v
@@ -842,6 +869,14 @@ class MyHandler(BaseHTTPRequestHandler):
                                     c['number'] = n
                                     c['assigned_number'] = n
                                     cascaded += 1
+                                    # madteevee (imports fork, imports.75): a bumped channel's new
+                                    # number reaches the TV too. An enabled Custom channel gets
+                                    # metadata_changed (the Builder re-renders it); an imported one
+                                    # is re-rendered by the import sync, kicked below. Before, the
+                                    # neighbour kept its old number on the TV until the next library
+                                    # walk or Kodi restart, sharing a number with this channel.
+                                    if c.get('import_source'):     bumped_imports += 1
+                                    elif c.get('enabled', True):   c['metadata_changed'] = True
                             target['assigned_number'] = target_num
                         # imports.30: classify edits as metadata-only vs
                         # full-rebuild. Metadata-only edits (number / name /
@@ -866,13 +901,33 @@ class MyHandler(BaseHTTPRequestHandler):
                         # modal and clicked Save without changing anything)
                         # leaves both flags untouched — no Builder kick,
                         # no wasted rebuild.
-                        edited_keys = actually_changed
+                        # madteevee (imports fork, imports.75): `enabled` is no
+                        # longer a reason to rebuild. A disable alone sets no
+                        # flag (renderCleanedFiles below takes the channel off
+                        # the TV); before, its changed=True stayed set while the
+                        # channel was off, so switching it back on restarted it
+                        # at episode 1. A re-enable whose other changes are
+                        # metadata-only sets metadata_changed: the channel
+                        # continues its episodes (the user's decision; Builder
+                        # extends it from its stored playlist position when its
+                        # guide is empty). Path, rules or radio edits still set
+                        # changed=True (the classifier lines below).
+                        edited_keys = actually_changed.difference({'enabled'})
+                        reenabled   = bool(target.get('enabled', True)) and not was_enabled
                         if edited_keys and edited_keys.issubset(META_ONLY_FIELDS):
                             target['metadata_changed'] = True
                         elif edited_keys:
                             target['changed'] = True
+                        elif reenabled:
+                            target['metadata_changed'] = True
                         channels.setChannels(channels=ch_list)
                         del channels
+                        # imports.75: imported channels the renumber bumped are
+                        # re-rendered by the import sync (a merged kick; not
+                        # gated by defer_kick, because a dashboard Save ends with
+                        # /imports/refresh.json only when it holds import-row
+                        # edits).
+                        if bumped_imports: set_kick(PROPERTIES, 'all')
                         # imports.33: propagate a disable (enabled=False) to
                         # pseudotv.m3u + pseudotv.xml synchronously. Without
                         # this, Builder._verify (builder.py:215-217) skips
@@ -1177,9 +1232,16 @@ class MyHandler(BaseHTTPRequestHandler):
                             ch_list = list(channels.getChannels() or [])
                             found = False
                             cascaded = 0
+                            custom_flagged = 0 # madteevee (imports fork, imports.75): Custom channels flagged for the Builder (kick below)
                             target = None
+                            before = {}
+                            was_enabled = True
                             for c in ch_list:
                                 if c.get('id') == channel_id:
+                                    # imports.75: the record before the edit, for the
+                                    # Custom-channel flags after the cascade below.
+                                    before      = {k: c.get(k) for k in ('number', 'name', 'logo')}
+                                    was_enabled = bool(c.get('enabled', True))
                                     overrides = set(c.get('operator_overrides') or [])
                                     for k, v in fields.items():
                                         # imports.66: Auto is "no setting": the field and
@@ -1309,6 +1371,29 @@ class MyHandler(BaseHTTPRequestHandler):
                                         c['number'] = n
                                         c['assigned_number'] = n
                                         cascaded += 1
+                                        # madteevee (imports fork, imports.75): a bumped enabled
+                                        # Custom channel gets metadata_changed, so the Builder puts
+                                        # its new number on the TV (bumped imported channels are
+                                        # re-rendered by the sync this route kicks).
+                                        if not c.get('import_source') and c.get('enabled', True):
+                                            c['metadata_changed'] = True
+                                            custom_flagged += 1
+                            # madteevee (imports fork, imports.75): the dashboard's rows
+                            # (number, name, the enabled tick box, drag-to-reorder) save
+                            # Custom channels through this route too, but it set no flag and
+                            # kicked only the import sync, which renders imported stations
+                            # alone: the edit reached the TV only at the next library walk
+                            # or Kodi restart (2026-12-02 review, B2). An enabled Custom
+                            # record whose number, name or logo changed, or that was switched
+                            # back on, gets metadata_changed: the Builder re-renders it, and
+                            # a re-enabled channel continues its episodes (the user's
+                            # decision). A disable sets no flag (the next playlist load drops
+                            # a disabled channel), nor does a Custom record that stays off.
+                            if found and not target.get('import_source') and target.get('enabled', True):
+                                edited = {k for k in before if k in fields and target.get(k) != before[k]}
+                                if edited.intersection(META_ONLY_FIELDS) or not was_enabled:
+                                    target['metadata_changed'] = True
+                                    custom_flagged += 1
                             if found:
                                 channels.setChannels(channels=ch_list)
                             del channels
@@ -1322,8 +1407,12 @@ class MyHandler(BaseHTTPRequestHandler):
                                 # the same batch. Caller is responsible for
                                 # firing ONE kick at end-of-batch via
                                 # /imports/refresh.json.
+                                # imports.75: the same gate holds the Builder kick for
+                                # flagged Custom channels; a dashboard Save's batch end
+                                # (/imports/refresh.json) kicks it too.
                                 if not incoming.get('defer_kick'):
                                     PROPERTIES.setEXTProperty('chkImports.kick', 'all')
+                                    if custom_flagged: PROPERTIES.setPropTimer('chkChanged')
                                 body = ('{"ok":true,"cascaded":%d}'%(cascaded)).encode('utf-8')
                                 self.send_response(200, "OK")
                                 self.send_header("Content-Type", "application/json")
@@ -1546,7 +1635,14 @@ class MyHandler(BaseHTTPRequestHandler):
                                         if s.get('number') != num_by_id[sid]:
                                             s['number'] = num_by_id[sid]
                                             touched += 1
-                                if touched:
+                                if getattr(m3u, 'loadFailed', False):
+                                    # madteevee (imports fork, imports.75): a playlist
+                                    # that could not be read is kept as it is (its copy
+                                    # holds no station); the next sync renders the new
+                                    # numbers once it reads again.
+                                    self.log('renumber, %s not rewritten: it could not be read; kept as it is'
+                                             % (M3UFLEPATH,), xbmc.LOGERROR)
+                                elif touched:
                                     # imports.13 / C#10 Follow-up A: renderers moved
                                     # to module-level resources/lib/renderers.py (was
                                     # self.service.tasks._renderM3U / _writeAtomic).
@@ -1557,11 +1653,13 @@ class MyHandler(BaseHTTPRequestHandler):
                                     if rendered is not None:
                                         # imports.42: pass channel_count for
                                         # write_atomic's circuit-breaker + LOGINFO.
+                                        # imports.75: the real result (the reply's
+                                        # m3u_written and the pop-up tell the truth).
                                         station_count = (len(m3u.M3UDATA.get('stations')   or [])
                                                        + len(m3u.M3UDATA.get('recordings') or []))
-                                        write_atomic(M3UFLEPATH, rendered, channel_count=station_count)
-                                        m3u_written = True
-                                        self.log('renumber, rewrote pseudotv.m3u with %d updated numbers'%(touched))
+                                        m3u_written = bool(write_atomic(M3UFLEPATH, rendered, channel_count=station_count))
+                                        if m3u_written:
+                                            self.log('renumber, rewrote pseudotv.m3u with %d updated numbers'%(touched))
                                     else:
                                         self.log('renumber, skipped M3U rewrite — empty M3UDATA', xbmc.LOGWARNING)
                                 del m3u
@@ -1828,6 +1926,14 @@ class MyHandler(BaseHTTPRequestHandler):
                         # row's Refresh no longer cancels a pending 'all', and two
                         # rows refreshed while a kick waits both sync ('all').
                         set_kick(PROPERTIES, target_id or 'all')
+                        # madteevee (imports fork, imports.75): this is also the end of a
+                        # dashboard Save (manager.html's globalSave sends every row edit
+                        # with defer_kick and ends with this request), so it starts the
+                        # Builder for the Custom channels those rows flagged. Kicking at
+                        # each edit instead could start a build mid-batch whose save
+                        # undoes a later edit of the same Save. With nothing flagged,
+                        # chkChanged queues nothing.
+                        PROPERTIES.setPropTimer('chkChanged')
                         DIALOG.notificationDialog('Refresh queued: %s'%(target_id or 'all imports'))
                         body = b'{"ok":true}'
                         self.send_response(200, "OK")
@@ -2572,6 +2678,13 @@ class HTTP(Thread):
             return False
 
 
+    def notice(self, msg):
+        # madteevee (imports fork, imports.75): a line Kodi's log always gets (logger.notice, as
+        # Builder.notice), for the web server's recovery line in run: log() drops INFO while
+        # Debug_Enable is off, the box's setting.
+        return notice('%s: %s'%(self.__class__.__name__,msg))
+
+
     def run(self):  
         def __update(silent=None):
             if silent is None: silent = BUILTIN.isPlaying()
@@ -2587,23 +2700,37 @@ class HTTP(Thread):
                     except Exception: pass
                 return self.httpd.is_alive()
             except Exception: pass
+
+        # madteevee (imports fork, imports.75): a failed start's pause (HTTP_RETRY_STEPS_MAX).
+        def __wait(steps):
+            for _step in range(steps):
+                if self.service._shutdown(15): return True
+            return False
+
+        # imports.75: a failing status update is not a failed start
+        def __status(silent=None):
+            try: __update(silent)
+            except Exception as e: self.log("run, status update failed: %s"%(e), xbmc.LOGWARNING)
             
         """Starts the threaded HTTP server with GZIP support."""
         if not PROPERTIES.isRunning('HTTP.start'):
             PROPERTIES.setRunning('HTTP.start',True)
+            failures = loopguard_helpers.Failures() # imports.75 (HTTP_RETRY_STEPS_MAX)
+            failed   = 0
             while not self.monitor.abortRequested():
                 pendingRestart = self._pendingRestart()
                 if not PROPERTIES.isRunning('HTTP.run'):
                     PROPERTIES.setRunning('HTTP.run',True)
+                    server = None
                     try:
-                        host   = SETTINGS.getIP()
-                        port   = self._chkPort(host, SETTINGS.getSettingInt('TCP_PORT'))
-                        server = PROPERTIES.setRemoteHost('%s:%s'%(host,port))
+                        host      = SETTINGS.getIP()
+                        port      = self._chkPort(host, SETTINGS.getSettingInt('TCP_PORT'))
+                        published = PROPERTIES.setRemoteHost('%s:%s'%(host,port))
                         SETTINGS.setSetting('Remote_NAME' ,PROPERTIES.getFriendlyName())
-                        SETTINGS.setSetting('Remote_M3U'  ,'http://%s/%s'%(server,M3UFLE))
-                        SETTINGS.setSetting('Remote_XMLTV','http://%s/%s'%(server,XMLTVFLE))
-                        SETTINGS.setSetting('Remote_GENRE','http://%s/%s'%(server,GENREFLE))
-                        self.log("run, http server @ %s (bind=0.0.0.0)"%(server),xbmc.LOGINFO)
+                        SETTINGS.setSetting('Remote_M3U'  ,'http://%s/%s'%(published,M3UFLE))
+                        SETTINGS.setSetting('Remote_XMLTV','http://%s/%s'%(published,XMLTVFLE))
+                        SETTINGS.setSetting('Remote_GENRE','http://%s/%s'%(published,GENREFLE))
+                        self.log("run, http server @ %s (bind=0.0.0.0)"%(published),xbmc.LOGINFO)
 
                         # madteevee (imports fork): bind to 0.0.0.0 so both
                         # 127.0.0.1 (loopback bypass for browsers on the Kodi
@@ -2614,17 +2741,31 @@ class HTTP(Thread):
                         # still uses the LAN IP so existing pvr.iptvsimple /
                         # multiroom URLs are unchanged.
                         ThreadedHTTPServer.allow_reuse_address = True
-                        self._server = ThreadedHTTPServer(('0.0.0.0', port), partial(MyHandler,service=self.service))
-                        try: self._server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                        server = ThreadedHTTPServer(('0.0.0.0', port), partial(MyHandler,service=self.service))
+                        self._server = server
+                        try: server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                         except Exception as e: self.log("run, http server failed to set SO_REUSEADDR: %s" % e, xbmc.LOGWARNING)
 
-                        self.httpd = Thread(target=self._server.serve_forever)
+                        self.httpd = Thread(target=server.serve_forever)
                         self.httpd.daemon=True
                         self.httpd.start()
-                        __update(pendingRestart)
-                    except Exception as e:
-                        self.log("run, http server failed! %s"%(e), xbmc.LOGERROR)
-                        break
+                    except Exception as e: # imports.75: retried (HTTP_RETRY_STEPS_MAX)
+                        failed += 1
+                        steps = min(HTTP_RETRY_STEPS_MAX, 2 ** failed)
+                        self.log("run, http server failed! %s; trying again in %d s"%(e, steps * 15),
+                                 xbmc.LOGERROR if failures.first(loopguard_helpers.error_key(e)) else xbmc.LOGDEBUG)
+                        if server is not None:
+                            try: server.server_close()
+                            except Exception: pass
+                        self._server = None
+                        PROPERTIES.setRunning('HTTP.run',False)
+                        if failed == 1: __status() # Offline
+                        if __wait(steps): break
+                        continue
+                    if failed:
+                        self.notice('run, http server started after %d failed attempts' % (failed,))
+                        failed = 0
+                    __status(pendingRestart)
                 elif self.service._shutdown(15) or pendingRestart:
                     self.log("run, _shutdown/pendingRestart", xbmc.LOGERROR)
                     break
@@ -2646,6 +2787,9 @@ class HTTP(Thread):
             except Exception: pass
             self.log('run, http server shutdown, pendingRestart = %s, isAlive = %s'%(pendingRestart,__cancel()), xbmc.LOGINFO)
             if pendingRestart: timerit(self.service._que)(M3U_REFRESH,*(self.service.tasks.chkHTTP,1))
-            __update(pendingRestart)
+            # madteevee (imports fork, imports.75): the flag is cleared before the status is
+            # written, so it says Offline at exit (it said Online); a status update that
+            # fails no longer leaves HTTP.start set.
             PROPERTIES.setRunning('HTTP.run',False)
+            __status(pendingRestart)
             PROPERTIES.setRunning('HTTP.start',False)

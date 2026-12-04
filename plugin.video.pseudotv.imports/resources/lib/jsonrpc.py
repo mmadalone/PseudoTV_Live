@@ -18,11 +18,22 @@
 # -*- coding: utf-8 -*-
 
 from globals     import *
+from logger      import notice # madteevee (imports fork, imports.75): a line Kodi's log always gets
 from videoparser import VideoParser
+import threading
+import loopguard_helpers # madteevee (imports fork, imports.75): the once-per-session memory of Kodi's error answers
 
 # madteevee (imports fork, imports.74, upstream 0a189e3f): the longest an error answer from Kodi
 # is kept by JSONRPC.cacheJSON (upstream's value; its own check never sees an error, see there).
 ERROR_CACHE_LIFE = datetime.timedelta(minutes=5)
+
+# madteevee (imports fork, imports.75): the kinds of error answer from Kodi this session has
+# written (JSONRPC._noticeError): one always-written line per (method, Kodi's error code), so a
+# call that fails on every pass can't fill the log. Module level, because JSONRPC objects come
+# and go; the lock, because they answer on many threads (the service queue, the web server, the
+# player and the overlays).
+_RPC_ERRORS      = loopguard_helpers.Failures()
+_RPC_ERRORS_LOCK = threading.Lock()
 
 class Service(object):
     player  = PLAYER()
@@ -53,6 +64,31 @@ class JSONRPC(object):
         return log('%s: %s' % (self.__class__.__name__, msg), level)
 
 
+    def notice(self, msg):
+        # madteevee (imports fork, imports.75): a line Kodi's log always gets (logger.notice, as
+        # Builder.notice), for the error-answer line (_noticeError): log() drops WARNING while
+        # Debug_Enable is off, the box's setting.
+        return notice('%s: %s' % (self.__class__.__name__, msg))
+
+
+    def _noticeError(self, method, error):
+        """madteevee (imports fork, imports.75): one always-written line per kind of error answer
+        from Kodi (the request's method and Kodi's error code) per session. sendJSON logged an
+        error answer only at WARNING, which the box drops, so a channel whose library request
+        Kodi refused left no trace (2026-12-02 review, E5). The line carries the method, the code
+        and the first 60 characters of Kodi's message, never its 'data' (it can hold the request's
+        values). Dedup only: no call site is silenced. True when the line was written."""
+        if not isinstance(error, dict): error = {}
+        code    = error.get('code')
+        message = error.get('message')
+        message = message[:60] if isinstance(message, str) else ''
+        with _RPC_ERRORS_LOCK:
+            first = _RPC_ERRORS.first((str(method), str(code))) # as text: a key whatever Kodi sent
+        if first:
+            self.notice('sendJSON, Kodi answered %s with error %s (%s); written once per session' % (method, code, message))
+        return first
+
+
     def sendJSON(self, param, delay=True):
         command = param
         command["jsonrpc"] = "2.0"
@@ -64,6 +100,7 @@ class JSONRPC(object):
         self.log('sendJSON, response received')
         if response and response.get('error'):
             self.log('sendJSON, failed! error = %s' % FileAccess.dumpJSON(response.get('error')), xbmc.LOGWARNING)
+            self._noticeError(command.get('method'), response.get('error')) # imports.75: once per kind, always written
             response.setdefault('result',{})['error'] = response.pop('error')
         return response
 
@@ -635,9 +672,25 @@ class JSONRPC(object):
         param["sort"] = sort
         self.log('[%s] requestList, page = %s\nparam = %s'%(citem['id'], page, param))
         
-        with self.detectRPCCrash(citem):
+        # madteevee (imports fork, imports.75): a request that raises fails only this
+        # request, with its real cause at ERROR. It ran inside detectRPCCrash, whose
+        # `except Exception: pass` swallowed the error, so `items` was never set and
+        # the next lines raised a misleading UnboundLocalError instead (2026-12-02
+        # review, E7). The zero limits keep buildFileList's reparse from asking again,
+        # and the stored playlist position is left as it is. detectRPCCrash also wrote
+        # a "crash marker" row to cache.db before and after every page; nothing used
+        # it (Tasks.chkCrash only logged and cleared it): both are gone.
+        try:
             if getDirectory: items, limits, errors = self.getDirectory(param)
             else:            items, limits, errors = self.getLibrary(query['method'],param,query.get('key'),cache=False)
+        except Exception as e:
+            self.log('[%s] requestList, the request failed: %s'%(citem['id'],e), xbmc.LOGERROR)
+            return [], {"end": 0, "start": 0, "total": 0}, {'message': 'request failed (%s)'%(e.__class__.__name__)}
+
+        # imports.75 (E7b): an error answer from Kodi leaves the stored playlist
+        # position as it is. The lines below reset its empty limits to 0 and stored
+        # them, so one brief error answer restarted the channel at episode 1.
+        if errors.get('message'): return items, limits, errors
 
         if (limits.get('end',0) >= limits.get('total',0) or limits.get('start',0) >= limits.get('total',0)):
             # restart page to 0, exceeding boundaries.
@@ -670,15 +723,6 @@ class JSONRPC(object):
         if limits.get('total',0) > page: start = random.randrange(0, (limits.get('total',0)-page), page)
         return {"end": start, "start": start, "total":limits.get('total',0)}
         
-
-    @contextmanager
-    def detectRPCCrash(self, citem):
-        SETTINGS.setCacheSetting('KODI.CRASH.JSONRPC.CITEM',citem)
-        try: yield
-        except Exception:pass
-        finally:
-            SETTINGS.setCacheSetting('KODI.CRASH.JSONRPC.CITEM',None)
-
 
     def getLocalHost(self, local=False):
         port     = 80

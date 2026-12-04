@@ -1107,7 +1107,12 @@ def test_addon_xml_guide_entry():
                                         ' + ListItem.InProgress + ListItem.IsPlayable')
     assert os.path.isfile(os.path.join(ADDON, item.get('library')))
     old = [(i.get('library'), i.get('args'), i.findtext('label')) for i in main.findall('./menu/item')]
-    assert len(old) == 9 and ('resources/lib/context_record.py', 'add', '30115') in old
+    # imports.75 (a deliberate edit): "Add to Recordings" (30115) and "Remove Recording" (30117) left the
+    # PseudoTV Live menu (the user's choice; context_record.py stays, unused). This pinned 9 entries with the
+    # 'add' one present; the other 7 are unchanged.
+    assert len(old) == 7
+    assert ('resources/lib/context_record.py', 'add', '30115') not in old
+    assert ('resources/lib/context_record.py', 'del', '30117') not in old
 
 
 @pytest.fixture

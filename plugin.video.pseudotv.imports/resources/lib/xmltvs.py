@@ -44,8 +44,9 @@ def _programmeSortKey(program):
 #todo check for empty recordings/channel meta and trigger refresh/rebuild empty xmltv via Kodi json rpc?
 
 class XMLTVS(object):
-    XMLTVDATA = {}
-    
+    XMLTVDATA  = {}
+    loadFailed = False   # imports.75: True when _load could not read the guide (see _markLoadFailed)
+
     def __init__(self, file=XMLTVFLEPATH, writable=False, m3u=None):
         if m3u is None: m3u = M3U(writable=writable)
         self.m3u       = m3u
@@ -75,6 +76,9 @@ class XMLTVS(object):
 
     def _load(self) -> dict:
         self.log('_load')
+        # madteevee (imports fork, imports.75): set by the three loaders below
+        # when the guide could not be read (see _markLoadFailed).
+        self.loadFailed = False
         channels, recordings = self.cleanSelf(self.loadChannels(),'id')
         return {'data'       : self.loadData(),
                 'channels'   : channels,
@@ -142,11 +146,21 @@ class XMLTVS(object):
 
         if not self.writable:
             return False
+        # madteevee (imports fork, imports.75): a copy that could not read
+        # pseudotv.xml holds none of its guide, and saving it would replace the
+        # guide with only what this copy added: the other channels' guides and
+        # the kept replay history (it exists only in that file) would be lost.
+        # Refused; the file is kept as it is. This covers Builder's
+        # __setStation, context_record and renderFromPersistedState.
+        if self.loadFailed:
+            self.log('_save, %s not written: it could not be read when this copy loaded it; kept as it is'
+                     % (self.XMLTVFile,), xbmc.LOGERROR)
+            return False
         # Function-local import: avoids module-load circular dependency
         # (renderers.py imports `from m3u import M3U_TEMP` inside its
         # body, so xmltvs.py must finish loading before renderers' first
         # use). By the time _saveLocked is called, both modules are loaded.
-        from renderers import render_xmltv, write_atomic
+        from renderers import render_xmltv, write_atomic, GUIDE_SIZE_LIMIT
         rendered = render_xmltv(self.XMLTVDATA)
         if rendered is None:
             # Empty-data guard fired in render_xmltv; preserve disk content.
@@ -154,13 +168,18 @@ class XMLTVS(object):
         # imports.42: pass channel_count for write_atomic's circuit-breaker
         # + LOGINFO size message. channels + recordings combined matches
         # the renderer's own iteration (render_xmltv line 271).
+        # imports.75: the guide's own size limit (renderers.GUIDE_SIZE_LIMIT),
+        # and the real result: a save that wrote nothing returns False.
         channel_count = (len(self.XMLTVDATA.get('channels')   or [])
                        + len(self.XMLTVDATA.get('recordings') or []))
+        written = False
         try:
-            write_atomic(self.XMLTVFile, rendered, channel_count=channel_count)
+            written = write_atomic(self.XMLTVFile, rendered, channel_count=channel_count, size_limit=GUIDE_SIZE_LIMIT)
         except Exception as e:
             self.log("_save, failed: %s" % (e,), xbmc.LOGERROR)
             DIALOG.notificationDialog(LANGUAGE(32000))
+        if not written:
+            return False
         # buildGenres writes genre.xml as a side effect under its own
         # FileLock. Lock ordering: outer WRITER_LOCK (held by _save
         # wrapper, RLock so re-entrant) → inner FileLock(GENREFLEPATH).
@@ -206,15 +225,36 @@ class XMLTVS(object):
                 'source-info-url'     : self.cleanString(ADDON_ID)}
 
 
+    def _markLoadFailed(self, name, failed):
+        """madteevee (imports fork, imports.75): mark this copy "load failed"
+        when the guide could not be read: xmltv's read_* returned None (the
+        file doesn't read or parse; xmltv.read_error has written the cause at
+        ERROR), or an exception escaped the read while the file exists. Before,
+        such a copy simply held no channel and no programme, and the next save
+        wrote that over pseudotv.xml: every guide this copy did not rebuild
+        itself was gone, with the kept replay history. Now _saveLocked refuses
+        a failed copy, and the callers that load the guide to rewrite it skip
+        (chkImports, Builder, the build filter, the sync's flush,
+        renderCleanedFiles). A missing or empty file is not a failure: read_*
+        return the empty result for it."""
+        if failed:
+            self.loadFailed = True
+            self.log('%s, %s could not be read; this copy is marked "load failed" (nothing is written over it)'
+                     % (name, self.XMLTVFile), xbmc.LOGDEBUG)
+
+
     def loadData(self) -> dict:
         self.log('loadData, file = %s'%self.XMLTVFile)
         data = self.resetData()
         fle = None
         try:
             fle  = FileAccess.open(self.XMLTVFile, 'r')
-            return (xmltv.read_data(fle) or data)
+            read = xmltv.read_data(fle)
+            self._markLoadFailed('loadData', read is None)   # imports.75
+            return (read or data)
         except Exception as e:
             self._error('loadData',self.XMLTVFile,e)
+            self._markLoadFailed('loadData', FileAccess.exists(self.XMLTVFile))   # imports.75
             return data
         finally:
             if fle is not None and hasattr(fle, 'close'):
@@ -226,9 +266,12 @@ class XMLTVS(object):
         fle = None
         try:
             fle  = FileAccess.open(self.XMLTVFile, 'r')
-            return (xmltv.read_channels(fle) or [])
+            read = xmltv.read_channels(fle)
+            self._markLoadFailed('loadChannels', read is None)   # imports.75
+            return (read or [])
         except Exception as e:
             self._error('loadChannels',self.XMLTVFile,e)
+            self._markLoadFailed('loadChannels', FileAccess.exists(self.XMLTVFile))   # imports.75
             return []
         finally:
             if fle is not None and hasattr(fle, 'close'):
@@ -240,9 +283,12 @@ class XMLTVS(object):
         fle = None
         try:
             fle = FileAccess.open(self.XMLTVFile, 'r')
-            return (xmltv.read_programmes(fle) or [])
+            read = xmltv.read_programmes(fle)
+            self._markLoadFailed('loadProgrammes', read is None)   # imports.75
+            return (read or [])
         except Exception as e:
             self._error('loadProgrammes',self.XMLTVFile,e)
+            self._markLoadFailed('loadProgrammes', FileAccess.exists(self.XMLTVFile))   # imports.75
             return []
         finally:
             if fle is not None and hasattr(fle, 'close'):
@@ -783,10 +829,14 @@ class XMLTVS(object):
                     break
             
         def __getGenres(file=GENREFLE_DEFAULT):
-            if FileAccess.exists(file): 
-                fle = FileAccess.open(file, "r")
-                dom = parse(fle)
-                fle.close()
+            if FileAccess.exists(file):
+                # madteevee (imports fork, imports.75): the whole file in one
+                # read, then parsed. minidom's parse(file) reads 16 KB pieces,
+                # and Kodi's File.read refuses a piece that ends inside an
+                # accented letter (it decodes each piece strictly). The stream
+                # closes the file on a parse error too.
+                with FileAccess.stream(file, "r") as fle:
+                    dom = parseString(fle.read())
                 return __parseGenres(dom.getElementsByTagName('genre'))
             return {}
             

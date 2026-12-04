@@ -23,6 +23,8 @@ import copy
 from globals    import *
 from logger     import notice # madteevee (imports fork, imports.74): a line Kodi's log always gets
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
+import threading
+import loopguard_helpers # madteevee (imports fork, imports.75): the once-per-session memory of the "nothing built" lines
 from channels   import Channels
 from xmltvs     import XMLTVS
 from xsp        import XSP
@@ -36,6 +38,14 @@ from seasonal   import Seasonal
 # imports.59 (S16): longest a non-preview build waits for a running import
 # sync before loading the guide files (Builder._waitForImportsSync).
 IMPORTS_SYNC_WAIT_MAX_SECS = 300
+
+# madteevee (imports fork, imports.75): the (channel id, reason) pairs whose "nothing built"
+# line (Builder.noticeFailure) this session has written: each pair once per session (the
+# user's imports.71 rule: each different failure once, no reminder lines). Module level,
+# because a new Builder is made for every build; the lock, because builds run on the service
+# queue while a preview runs on the Channel Manager's thread.
+_BUILD_FAILURES      = loopguard_helpers.Failures()
+_BUILD_FAILURES_LOCK = threading.Lock()
 
 
 def _seasonEpisode(value):
@@ -78,6 +88,8 @@ class Builder(object):
     channels = Channels(writable=True)
     seasonal = Seasonal()
     loopback = None
+    pRequestFailed = False # madteevee (imports fork, imports.75): a library request of the channel being built failed (buildList; noticeFailure's reason)
+    pInterrupted   = False # madteevee (imports fork, imports.75): the channel's library walk stopped for an interrupt or Kodi closing (buildFileList; no noticeFailure line)
     
     def __init__(self, service=None):
         if service  is None:
@@ -163,6 +175,32 @@ class Builder(object):
         # Service.notice in imports.70), for the skipped-build line: log() drops INFO while
         # Debug_Enable is off, the box's setting.
         return notice('%s: %s'%(self.__class__.__name__,msg))
+
+
+    def _failureReason(self, citem):
+        """madteevee (imports fork, imports.75): why a channel's build found nothing, in a word or
+        two for its always-written line (noticeFailure): 'playlist missing' when a playlist file
+        it names (.xsp and the other playlist types) is not there; 'request failed' when one of
+        its library requests failed (an error answer from Kodi, or the request itself raised:
+        buildList sets pRequestFailed); else 'nothing found' (the requests answered, but nothing
+        usable came back)."""
+        playlists = [path for path in (citem.get('path') or [])
+                     if isinstance(path, str) and path.endswith(tuple(KODI_PLAYLISTS + BASIC_PLAYLISTS))]
+        if [path for path in playlists if not FileAccess.exists(path)]: return 'playlist missing'
+        if self.pRequestFailed: return 'request failed'
+        return 'nothing found'
+
+
+    def noticeFailure(self, citem, reason):
+        """madteevee (imports fork, imports.75): one always-written line when a channel's build
+        found nothing, so a channel that goes dark leaves a trace on a box without debug logging
+        (2026-12-02 review, E1): its id, number and reason (never a name or a path), once per
+        channel and reason per session (_BUILD_FAILURES). True when the line was written."""
+        with _BUILD_FAILURES_LOCK:
+            first = _BUILD_FAILURES.first((citem.get('id'), reason))
+        if first:
+            self.notice('buildChannels, [%s] #%s: nothing built (%s); written once per session' % (citem.get('id'), citem.get('number'), reason))
+        return first
 
 
     def _snapshotChannel(self, citem):
@@ -437,7 +475,9 @@ class Builder(object):
             #
             # Caller must guard with __hasProgrammes — without programmes,
             # xmltvs._save's cleanChannels (xmltvs.py:376) drops the channel
-            # silently. Caller escalates to changed=True in that case.
+            # silently. imports.75: the caller then builds the channel as a
+            # normal update (extended from its stored playlist position); it
+            # used to escalate to changed=True (a restart at episode 1).
             sitem = self.m3u.getStationItem(citem)
             state = any([self.m3u.addStation(sitem), self.xmltv.addChannel(sitem)])
             self.log('[%s] buildChannels, __renderMetadataOnly = %s' % (citem['id'], state))
@@ -541,6 +581,28 @@ class Builder(object):
                         return
                     self.m3u   = M3U(writable=True)
                     self.xmltv = XMLTVS(writable=True, m3u=self.m3u)
+                    # madteevee (imports fork, imports.75): a playlist or guide
+                    # that could not be read is kept as it is: the build is
+                    # skipped with one ERROR, nothing is re-queued and the
+                    # channels keep their flags (they build once the file reads
+                    # again). Before, the copy read as empty and each channel's
+                    # save replaced the file with that channel alone.
+                    unreadable = [path for path, obj in ((M3UFLEPATH, self.m3u), (XMLTVFLEPATH, self.xmltv))
+                                  if getattr(obj, 'loadFailed', False)]
+                    if unreadable:
+                        self.log('buildChannels, build skipped: %s could not be read; kept as it is'
+                                 % (', '.join(unreadable),), xbmc.LOGERROR)
+                        return
+                # madteevee (imports fork, imports.75): each record as this build
+                # got it from the queue, before _verify and the build change it,
+                # for the compare-and-set of its save below (Channels._mergeRecords,
+                # as_read): a channel edited or deleted in channels.json while its
+                # build waited or ran is not written over; it keeps the newer edit
+                # and its flags, so it is built again. chkChanged reads the file
+                # once per batch and the service queue runs one build at a time,
+                # so a second dashboard Save made while the first Save's builds
+                # waited was undone by them (2026-12-05 review).
+                as_read  = {c['id']: copy.deepcopy(c) for c in (channels or []) if isinstance(c, dict) and c.get('id')}
                 channels = self.getVerifiedChannels(channels)
                 # madteevee (imports fork): keep the persistent build_progress
                 # dialog (opened at function entry) animated by updating it
@@ -592,6 +654,8 @@ class Builder(object):
                                 self.log('[%s] buildChannels, type=import — skipping per-channel build (handled by syncAll)'%(citem['id']))
                                 continue
                             updated      = set()
+                            self.pRequestFailed = False # imports.75: per channel (noticeFailure's reason)
+                            self.pInterrupted   = False # imports.75: per channel (no noticeFailure line after an interrupt)
                             self.pCount  = int(idx+1*100)//len(channels)
                             self.pMSG    = '%s: %s'%(LANGUAGE(32144),LANGUAGE(32212))
                             self.pHeader = ADDON_NAME
@@ -606,10 +670,19 @@ class Builder(object):
                             # writes M3U + XMLTV (channel element only) atomically.
                             # The `__hasProgrammes` guard is required: without it,
                             # xmltvs._save's cleanChannels drops zero-programme
-                            # channels silently. When the guard fails, escalate
-                            # to full rebuild by setting changed=True and falling
-                            # through — __hasChanged below will see the flag and
-                            # trigger __clrStation + buildVideo + __addProgrammes.
+                            # channels silently.
+                            # madteevee (imports fork, imports.75): when the guard
+                            # fails (a channel switched back on, or renamed or
+                            # renumbered while its guide is empty), the flag is
+                            # cleared and saved, and the channel falls through to
+                            # the normal path: with no programmes __needsUpdate is
+                            # True and __hasChanged stays False (unless its
+                            # playlist file changed), so it is extended from its
+                            # stored playlist position and __addStation upserts the
+                            # new number and name. It used to escalate to
+                            # changed=True, a rebuild that restarted the channel at
+                            # episode 1 (the user's decision: it continues). Path
+                            # and rules edits still set changed=True themselves.
                             if __hasMetadataOnlyChange(citem):
                                 if __hasProgrammes(citem):
                                     __renderMetadataOnly(citem)
@@ -618,9 +691,10 @@ class Builder(object):
                                     __setStation()                            # write M3U + XMLTV
                                     continue
                                 else:
-                                    self.log('[%s] buildChannels, metadata-only escalating to full rebuild (no programmes — cleanChannels would drop the channel)' % (citem['id']), xbmc.LOGINFO)
-                                    citem['changed'] = True
                                     citem['metadata_changed'] = False
+                                    changes.add(self.channels.addChannel(citem))
+                                    modified_ids.add(citem['id'])
+                                    self.log('[%s] buildChannels, metadata-only change without programmes: built as a normal update (continues its playlist)' % (citem['id']), xbmc.LOGINFO)
                             _update, start = __needsUpdate(citem, threshold, fallback)
                             _changed = __hasChanged(citem, enableChanged)
                             # imports.31: when __hasChanged=True the channel is
@@ -691,6 +765,16 @@ class Builder(object):
                                             # snapshot is restored below (before imports.61 the full
                                             # clear made __hasProgrammes False here: same outcome).
                                             updated.add(False if _changed else __hasProgrammes(citem))
+                                            # madteevee (imports fork, imports.75): one always-written
+                                            # line per channel and reason (noticeFailure). A diagnostic
+                                            # only: a failure of its own never changes the build. None
+                                            # for a walk an interrupt (a channels.json save, a library
+                                            # scan) or Kodi closing stopped (pInterrupted): the channel
+                                            # is fine, and the line would say 'nothing found' and use up
+                                            # that reason's line for the session (2026-12-05 review).
+                                            if not preview and not self.pInterrupted:
+                                                try: self.noticeFailure(citem, self._failureReason(citem))
+                                                except Exception as e: self.log('[%s] buildChannels, noticeFailure failed! %s'%(citem.get('id'),e), xbmc.LOGWARNING)
                                             if len(self.pErrors) > 0:
                                                 self.pErrors.append(LANGUAGE(32026))
                                                 chanErrors = ' | '.join(list(sorted(set(self.pErrors))))
@@ -722,12 +806,13 @@ class Builder(object):
                                 self.log('[%s] buildChannels, preserving M3U/XMLTV across transient empty (snapshot restored if __clrStation ran)'%(citem['id']), xbmc.LOGWARNING)
                             __setStation()
                         except Exception as e:
-                            self.log("buildChannels, failed! %s"%(e), xbmc.LOGERROR)
+                            # imports.75: the line names the channel (it named none).
+                            self.log("[%s] buildChannels, failed! %s"%(citem.get('id'),e), xbmc.LOGERROR)
                             # v.24: best-effort restore on unexpected exception — same rationale
                             # as the _interrupt/_suspend/B3-else branches.
                             try: self._restoreChannel(citem)
                             except Exception: pass
-                    if any(changes): self.channels.setChannels(modified_ids=modified_ids)
+                    if any(changes): self.channels.setChannels(modified_ids=modified_ids, as_read=as_read)
                     self.log('[%s] buildChannels, completed = %s, updated = %s, changes = %s'%(citem['id'],any(completed),any(updated),any(changes)))
 
                     # imports fork (madteevee): live-imports sync runs AFTER per-channel
@@ -921,6 +1006,7 @@ class Builder(object):
             if self.service._interrupt():
                 self.log("[%s] buildFileList, _interrupt"%(citem['id']))
                 self.pDialog = DIALOG._updateProgress(self.pDialog, self.pCount, message='%s: %s'%(LANGUAGE(32144),LANGUAGE(32213)), header=self.pHeader)
+                self.pInterrupted = True # madteevee (imports fork, imports.75): not "nothing found" (noticeFailure)
                 return []
             elif self.service._suspend():
                 self.log("[%s] buildFileList, _suspend"%(citem['id']))
@@ -961,6 +1047,10 @@ class Builder(object):
                 if isinstance(subfileList,list): fileList.extend(subfileList)
                 if isinstance(subdirList,list):  dirList = Globals._setDictLST(dirList + subdirList)#recursive paths
                 self.log('[%s] buildFileList, depth [%s/%s], adding fileList [%s/%s] remaining sub-directories [%s]\npath = %s, limits = %s'%(citem['id'],dirCount,self.recursiveLimit,len(fileList),page,len(dirList),path,limits))
+        else:
+            # madteevee (imports fork, imports.75): the walk ended because Kodi is closing
+            # (the loop's own test, not a break): not "nothing found" either (noticeFailure).
+            self.pInterrupted = True
 
         self.log("[%s] buildFileList, depth [%s/%s], returning fileList [%s/%s]"%(citem['id'],dirCount,self.recursiveLimit,len(fileList),page))
         return fileList
@@ -975,6 +1065,7 @@ class Builder(object):
         items = self.runActions(RULES_ACTION_CHANNEL_REQUEST_FILELIST_POST, citem, items, inherited=self)
         
         if errors.get('message'):
+            self.pRequestFailed = True # madteevee (imports fork, imports.75): noticeFailure's 'request failed'
             self.pErrors.append(errors['message'])
             return [], [], nlimits, errors
 

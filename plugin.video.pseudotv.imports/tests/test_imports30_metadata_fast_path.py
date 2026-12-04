@@ -243,22 +243,37 @@ def test_builder_fast_path_guarded_by_hasProgrammes():
     )
 
 
-def test_builder_fast_path_escalates_to_changed_when_no_programmes():
+def test_builder_fast_path_falls_through_when_no_programmes():
     """When __hasProgrammes returns False inside the fast-path branch,
-    the channel must be escalated to changed=True (full rebuild) so
-    programmes get re-fetched before _save runs."""
+    the channel falls through to the normal build path, which builds its
+    programmes before _save runs.
+
+    imports.75 (a deliberate edit, the user's decision of 2026-12-04): this
+    was test_builder_fast_path_escalates_to_changed_when_no_programmes and
+    pinned the escalation to changed=True, a rebuild that restarted the
+    channel at episode 1 (a re-enabled channel, or one renamed while its
+    guide was empty). The branch now clears metadata_changed and saves it
+    (addChannel + modified_ids, as __renderMetadataOnly does), so the channel
+    is never stuck with the flag, and falls through: with no programmes
+    __needsUpdate is True and the channel is extended from its stored
+    playlist position (test_imports75_dashboard_rows runs it)."""
     src = _read(os.path.join(LIB, 'builder.py'))
     fast = src.find('if __hasMetadataOnlyChange(citem):')
     branch = src[fast:fast + 1500]
-    assert "citem['changed'] = True" in branch, (
-        "fast-path branch must escalate to changed=True when programmes "
-        "are missing — otherwise the channel would either be dropped or "
-        "stuck with metadata_changed=True forever."
+    assert '__hasProgrammes(citem)' in branch
+    start = src.index('else:', src.index('__hasProgrammes(citem)', fast))
+    body = src[start:src.index('_update, start = __needsUpdate(', start)]
+    assert "citem['metadata_changed'] = False" in body, (
+        "fast-path branch must clear metadata_changed=False when programmes "
+        "are missing — prevents the channel from bouncing back into the "
+        "fast-path on every pass."
     )
-    assert "citem['metadata_changed'] = False" in branch, (
-        "fast-path branch must clear metadata_changed=False on escalation "
-        "— prevents the channel from infinite-loop bouncing between "
-        "fast-path and full-rebuild."
+    assert "changes.add(self.channels.addChannel(citem))" in body and "modified_ids.add(citem['id'])" in body, (
+        "the cleared flag must be saved (merge-on-write via modified_ids)."
+    )
+    assert "citem['changed'] = True" not in body and not re.search(r'^\s*continue\s*$', body, re.MULTILINE), (
+        "no escalation to a rebuild, and no skip: the channel falls through "
+        "to the normal build path."
     )
 
 

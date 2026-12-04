@@ -34,14 +34,6 @@
             </item>
             <menu>
                 <label>PseudoTV Live</label>
-                <item library="resources/lib/context_record.py" args="add">
-                    <label>30115</label>
-                    <visible>[String.Contains(ListItem.Plot,"item=") + ListItem.HasEpg] + [Window.IsVisible(tvguide)|Window.IsVisible(tvsearch)|Window.IsVisible(tvchannels)]</visible>
-                </item>
-                <item library="resources/lib/context_record.py" args="del">
-                    <label>30117</label>
-                    <visible>[String.StartsWith(ListItem.PVRInstanceName, PseudoTV Live) + Window.IsVisible(tvrecordings)]</visible>
-                </item>
                 <item library="resources/lib/default.py" args="?mode=playlist">
                     <label>30076</label>
                     <visible>[String.Contains(ListItem.Plot,"item=") + ListItem.HasEpg] + [Window.IsVisible(tvguide)|Window.IsVisible(tvsearch)|Window.IsVisible(tvchannels)]</visible>

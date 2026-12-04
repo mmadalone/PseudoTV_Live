@@ -116,6 +116,17 @@ class Settings(object):
         return value
         
         
+    def getCacheSettingChecked(self, key, checksum=ADDON_VERSION, revive=False, versioned=True):
+        """madteevee (imports fork, imports.75): getCacheSetting as (ok, value),
+        through Cache.getChecked: ok is False when cache.db could not be read
+        (then value is None and nothing is revived). For callers to whom a
+        failed read must not count as "nothing stored"."""
+        ok, value = self.cacheDB.getChecked(key, checksum, versioned)
+        self.log(f'[{ADDON_ID}] getCacheSettingChecked, key = {key}, ok = {ok}, value = {str(value)[:128]}, type = {type(value).__name__}')
+        if ok and value and revive: self.setCacheSetting(key, value, checksum, versioned=versioned)
+        return ok, value
+        
+        
     def getEXTSetting(self, id, key):
         value = xbmcaddon.Addon(id).getSetting(key)
         self.log(f'[{ADDON_ID}] getEXTSetting, key = {key}, value = {str(value)[:128]}, type = {type(value).__name__}')
@@ -486,8 +497,19 @@ class Settings(object):
         instancePath = self.hasPVRInstance(instance)
         self.log('[%s] getPVRInstanceSettings, instance = %s, path = %s'%(PVR_CLIENT_ID,instance,instancePath))
         if instancePath:
-            fle = FileAccess.open(instancePath,'r')
-            lines = fle.readlines()
+            # madteevee (imports fork, imports.75): the read is guarded. VFSFile
+            # now raises for a file it can't read or decode (before, its bytes
+            # fallback quietly gave an empty list, which is what this returns
+            # now, with an ERROR line); the file is closed on every path.
+            fle = None
+            try:
+                fle   = FileAccess.open(instancePath,'r')
+                lines = fle.readlines()
+            except Exception as e:
+                self.log('[%s] getPVRInstanceSettings, failed to read %s: %s'%(PVR_CLIENT_ID,instancePath,e), xbmc.LOGERROR)
+                return {}
+            finally:
+                if fle is not None and hasattr(fle, 'close'): fle.close()
             for line in lines:
                 if not 'id="' in line: continue
                 match = re.compile(r'<setting id=\"(.*)\" default=\"(.*)\">(.*?)\</setting>', re.IGNORECASE).search(line)
@@ -500,7 +522,6 @@ class Settings(object):
                         instanceConf[match.group(1)] = match.group(2)
                         self.log('[%s] getPVRInstanceSettings, setting = %s, value = %s'%(PVR_CLIENT_ID,match.group(1),match.group(2)))
                     except Exception: pass
-            fle.close()
         return instanceConf
         
         
@@ -579,7 +600,20 @@ class Settings(object):
         # and rebuilt every Custom channel. Key and crc32 are unchanged, so values
         # stored by earlier versions are reused.
         name  = 'getFileCRC.%s'%(FileAccess._getMD5(file))
-        cache = self.getCacheSetting(name, revive=True, versioned=False)
+        # madteevee (imports fork, imports.75): a stored fingerprint that can't be
+        # read now (cache.db busy past its retries, or an error) counts as "not
+        # changed" this pass, with an ERROR, and nothing is written; the next pass
+        # compares again. Before, the failed read came back as "nothing stored",
+        # so the channel counted as edited: rebuilt, its playlist back at episode 1.
+        # Nothing stored (a new or missing playlist) still counts as changed.
+        # No ERROR while Kodi closes: cache.db's _execute_sql then leaves without
+        # a line, as designed, and the pass would write one misleading line per
+        # playlist left to check (2026-12-05 review).
+        ok, cache = self.getCacheSettingChecked(name, revive=True, versioned=False)
+        if not ok:
+            if not self.monitor.abortRequested():
+                self.log("getFileCRC, can't read the stored fingerprint of %s now; counted as not changed this pass"%(file), xbmc.LOGERROR)
+            return False
         if not cache or cache != crc:
             self.setCacheSetting(name, crc, versioned=False)
             return True
@@ -625,8 +659,10 @@ class Properties(object):
 
 
     def _getTrash(self):
+        # madteevee (imports fork, imports.75): `except Exception:` in this file, not a bare `except:`,
+        # which also caught SystemExit and KeyboardInterrupt (2026-12-02 review, A10).
         try:    return (FileAccess._decodeString(self.getEXTProperty('%s.TRASH'%(ADDON_ID),{})) or {})
-        except: return {}
+        except Exception: return {}
 
 
     def _setTrash(self, key, instanceID): #catalog instance properties that are abandoned

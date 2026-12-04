@@ -34,11 +34,17 @@ RENDER_KEYS = ('number', 'name', 'logo', 'group', 'catchup', 'radio', 'favorite'
 #     xmltv.getProgramItem (xmltvs.py:459+) reads citem['radio']
 #     during programme rendering, so a radio flip must trigger
 #     full rebuild (programme-shape differs between video and radio).
-#   - Edits to fields OUTSIDE this set (path, rules, enabled, etc.)
-#     trigger a full rebuild via the `changed=True` flag — that's the
+#   - Edits to fields OUTSIDE this set (path, rules, etc.) trigger a
+#     full rebuild via the `changed=True` flag — that's the
 #     conservative-safe default. Adding a new field here without
 #     verifying it ISN'T read inside getProgramItem / buildVideo /
 #     buildMusic is a real correctness risk.
+#   - madteevee (imports fork, imports.75): `enabled` is no rebuild
+#     reason in the web dashboard (server.py's Edit window and rows): a
+#     disable alone sets no flag, and a re-enable with otherwise
+#     metadata-only changes sets metadata_changed, so the channel
+#     continues its episodes (the user's decision of 2026-12-04). Kodi's
+#     own Channel Manager (manager.py) still sets `changed=True` for it.
 META_ONLY_FIELDS = frozenset({'number', 'name', 'logo', 'group', 'catchup', 'favorite'})
 
 

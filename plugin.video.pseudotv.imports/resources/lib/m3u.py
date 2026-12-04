@@ -21,11 +21,33 @@
 
 import io
 import os
+import threading
+import loopguard_helpers # madteevee (imports fork, imports.75): describe + the once-per-cause memory
 
 from globals     import *
 from channels    import Channels
 from fileaccess  import FileAccess, FileLock
 from writer_lock import held, WriterTimeout
+
+
+# madteevee (imports fork, imports.75): the distinct read failures of the
+# playlist this session has written at ERROR (M3U._load). Each M3U() reads the
+# file (chkImports, Builder, the build filter... several a pass), so a file
+# that stays unreadable would repeat the same line every few seconds; each
+# cause is written once, repeats go to DEBUG. Module level: every load builds
+# a new M3U. The lock: M3U objects are built on several threads (the service
+# queue, the imports thread, the web server).
+_LOAD_FAILURES      = loopguard_helpers.Failures()
+_LOAD_FAILURES_LOCK = threading.Lock()
+
+
+def _firstLoadFailure(error):
+    """True the first time this session that a playlist read fails with this
+    cause (its class and text, as loopguard_helpers.describe gives them; that
+    never raises): the caller writes it at ERROR."""
+    with _LOAD_FAILURES_LOCK:
+        return _LOAD_FAILURES.first(loopguard_helpers.describe(error))
+
 
 M3U_TEMP = {"id"                : "",
             "number"            : 0,
@@ -66,8 +88,9 @@ M3U_MIN  = {"id"                : "",
             "url"               : ""}
             
 class M3U(object):
-    M3UDATA = {}
-    
+    M3UDATA    = {}
+    loadFailed = False   # imports.75: True when _load could not read the file (see _load)
+
     def __init__(self, file=M3UFLEPATH, writable=False):
         self.writable    = writable
         self.stationFile = file
@@ -97,13 +120,28 @@ class M3U(object):
 
     def _load(self): # https://github.com/kodi-pvr/pvr.iptvsimple#supported-m3u-and-xmltv-elements
         self.log('_load, file = %s'%self.stationFile)
-        if FileAccess.exists(self.stationFile): 
+        # madteevee (imports fork, imports.75): a read error marks this copy
+        # "load failed" (it was swallowed: the copy simply held no station, and
+        # the next save wrote that over the playlist, so every channel vanished
+        # from the TV and the build filter rebuilt every Custom channel from
+        # episode 1). _saveLocked refuses such a copy and the callers that load
+        # the playlist to rewrite it (chkImports, Builder, the build filter,
+        # renderCleanedFiles, renumber) skip. A missing file is not a failure.
+        # The ERROR line is written once per distinct cause per session.
+        self.loadFailed = False
+        if FileAccess.exists(self.stationFile):
+            fle = None   # imports.75: the finally below needs the name when the open itself raises
             try:
                 fle   = FileAccess.open(self.stationFile, 'r')
                 lines = fle.readlines()
-            except Exception: lines = []
+            except Exception as e:
+                lines = []
+                self.loadFailed = True
+                self.log("_load, can't read %s (%s); kept as it is: nothing is written to it until it reads again"
+                         % (self.stationFile, loopguard_helpers.describe(e)),
+                         xbmc.LOGERROR if _firstLoadFailure(e) else xbmc.LOGDEBUG)
             finally:
-                if hasattr(fle, 'close'): 
+                if fle is not None and hasattr(fle, 'close'):
                     fle.close()
             
             chCount = 0
@@ -452,6 +490,15 @@ class M3U(object):
     def _saveLocked(self):
         if not self.writable:
             return False
+        # madteevee (imports fork, imports.75): a copy that could not read
+        # pseudotv.m3u holds none of its stations, and saving it would replace
+        # the playlist with only what this copy added: the other channels would
+        # vanish from the TV. Refused; the file is kept as it is. This covers
+        # Builder's __setStation, context_record and renderFromPersistedState.
+        if self.loadFailed:
+            self.log('_save, %s not written: it could not be read when this copy loaded it; kept as it is'
+                     % (self.stationFile,), xbmc.LOGERROR)
+            return False
         # Header side-effect preserved for downstream M3UDATA readers
         # (the rendered file uses render_m3u's own header — this just
         # keeps the stored field in sync).
@@ -479,8 +526,9 @@ class M3U(object):
         self.log('_save, writable = %s, file = %s, stations = %s, recordings = %s' % (
             self.writable, self.stationFile, len(self.M3UDATA.get('stations') or []), len(self.M3UDATA.get('recordings') or []),
         ))
-        write_atomic(self.stationFile, rendered, channel_count=station_count)
-        return True
+        # imports.75: the real result (write_atomic returns False when it
+        # refused or failed); this returned True whatever happened.
+        return bool(write_atomic(self.stationFile, rendered, channel_count=station_count))
         
         
     def _reload(self):
@@ -499,9 +547,26 @@ class M3U(object):
             # syncAll already filters disabled imports (imports.py:1008) so
             # this brings Custom channels to parity. Also replaces the prior
             # O(N*M) nested comprehension with O(N+M) set-membership lookup.
-            enabled_ids = {c.get('id') for c in Channels().getChannels()
-                           if c.get('id') and c.get('enabled', True)}
-            stations = [s for s in stations if s.get('id') in enabled_ids]
+            # madteevee (imports fork, imports.75): fails open, as
+            # XMLTVS.cleanSelf has since imports.59. When the channel list
+            # can't be read (the lookup raises, or channels.json comes back
+            # with no channels and no imports: FileAccess.getJSON returns {}
+            # on any read error) every station is kept as loaded and an ERROR
+            # says so. Before, such a read dropped every station, and the next
+            # playlist save took all the channels off the TV.
+            try:
+                _chans      = Channels()
+                records     = _chans.getChannels() or []
+                known       = bool(records) or bool(_chans.getImports() or [])
+                enabled_ids = {c.get('id') for c in records
+                               if c.get('id') and c.get('enabled', True)}
+            except Exception as e:
+                known = False
+                self.log('_verify, channel list lookup failed: %s' % (e,), xbmc.LOGERROR)
+            if known:
+                stations = [s for s in stations if s.get('id') in enabled_ids]
+            else:
+                self.log('_verify, channel list unavailable -- keeping every station as loaded', xbmc.LOGERROR)
             self.log('_verify, stations = %s'%(len(stations)))
             return stations
         elif recordings:#remove recordings that no longer exists on disk
@@ -527,13 +592,24 @@ class M3U(object):
         # and its guide slice stays in pseudotv.xml on purpose (XMLTVS.cleanSelf
         # is unchanged), so switching it back on restores the channels with
         # the dashboard's settings and the kept replay history.
+        # madteevee (imports fork, imports.75): when that lookup raises, every
+        # namespaced id ('<id>@<import id>') counts as ours for this load, the
+        # rule of XMLTVS.cleanSelf's _owned (imports.59), and an ERROR says so.
+        # Before, a failed lookup silently dropped every imported station, and
+        # the next playlist save took them off the TV.
+        imports_known = True
         try:
             from channels import Channels as _C
             import_slugs = {'@%s' % (i.get('id'),) for i in (_C().getImports() or [])
                             if isinstance(i, dict) and i.get('id') and i.get('enabled', True)}
-        except Exception:
-            import_slugs = set()
+        except Exception as e:
+            import_slugs  = set()
+            imports_known = False
+            self.log('cleanSelf, import list lookup failed: %s -- keeping every namespaced id as loaded' % (e,),
+                     xbmc.LOGERROR)
         def _id_ok(s):
+            if not imports_known and isinstance(s, str) and 0 < s.rfind('@') < len(s) - 1:
+                return True
             return isOwnedID(s, slug, import_slugs)
         stations   = self.sortStations(self._verify(stations=[s for s in items if _id_ok(s.get(key,'')) and not s.get('media',False)]))
         recordings = self.sortStations(self._verify(recordings=[r for r in items if _id_ok(r.get(key,'')) and r.get('media',False)]), key='name')

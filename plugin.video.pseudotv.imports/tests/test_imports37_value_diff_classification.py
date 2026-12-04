@@ -160,12 +160,24 @@ META_ONLY_FIELDS = frozenset({'number', 'name', 'logo', 'group', 'catchup', 'fav
 def _classify(target, fields):
     """Parallel re-implementation of the imports.37 classifier. Must
     match what server.py does. If the source ever drifts from this,
-    source-scan tests will fire too."""
+    source-scan tests will fire too.
+
+    imports.75 (a deliberate edit, the user's decision of 2026-12-04):
+    `enabled` is no longer a reason to rebuild. A disable alone sets no
+    flag; a re-enable whose other changes are metadata-only routes to
+    `metadata_changed` (the channel continues its episodes). The other
+    fields classify as before. test_imports75_dashboard_rows runs the real
+    route."""
+    was_enabled = bool(target.get('enabled', True))
     actually_changed = {k for k, v in fields.items() if target.get(k) != v}
-    if actually_changed and actually_changed.issubset(META_ONLY_FIELDS):
+    edited_keys = actually_changed.difference({'enabled'})
+    reenabled = bool(fields.get('enabled', target.get('enabled', True))) and not was_enabled
+    if edited_keys and edited_keys.issubset(META_ONLY_FIELDS):
         return 'metadata_changed'
-    elif actually_changed:
+    elif edited_keys:
         return 'changed'
+    elif reenabled:
+        return 'metadata_changed'
     return None   # no flag set
 
 
@@ -234,11 +246,19 @@ def test_pure_path_change_routes_to_full_rebuild():
     assert _classify(target, fields) == 'changed'
 
 
-def test_pure_enabled_change_routes_to_full_rebuild():
-    """Only enabled changed (non-META) → `changed=True`."""
+def test_pure_disable_sets_no_flag():
+    """Only enabled changed, to off → no flag.
+
+    imports.75 (a deliberate edit): this was
+    test_pure_enabled_change_routes_to_full_rebuild and pinned
+    `changed=True`. A disable takes the channel off the TV
+    (renderCleanedFiles) and needs no build; the old flag stayed set while
+    the channel was off, so switching it back on restarted it at episode 1.
+    Switching it back on now routes to the fast-path (metadata_changed)."""
     target = {'enabled': True}
     fields = {'enabled': False}
-    assert _classify(target, fields) == 'changed'
+    assert _classify(target, fields) is None
+    assert _classify({'enabled': False}, {'enabled': True}) == 'metadata_changed'
 
 
 def test_inline_logo_editor_single_field_correct():
