@@ -47,10 +47,11 @@ def _news():
 
 def _news_block():
     """imports.73's block of the news, its header line included. imports.74 (a deliberate edit): it no longer leads
-    the news, so it is cut between its own header and imports.72's."""
+    the news, so it is cut between its own header and imports.72's. imports.75 (a deliberate edit): imports.72's
+    block left the news, so imports.73's is the last one: cut to the end (the news ends without a newline)."""
     news = _news()
     start = news.index('v%s\n' % VERSION)
-    return news[start:news.index('v0.8.0+imports.72\n', start)]
+    return news[start:]
 
 
 def _entry():
@@ -83,12 +84,13 @@ def test_one_version_everywhere():
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     """Kodi shows at most 1,500 characters: imports.73's block leads (the pop-up's words), imports.72's and imports.71's
     follow. imports.74 (a deliberate edit): imports.74's block leads now, imports.73's (unchanged) and imports.72's
-    follow, imports.71's left the news."""
+    follow, imports.71's left the news. imports.75 (a deliberate edit): imports.75's block leads, then imports.74's
+    and imports.73's (unchanged, now the last, so without the newline that ended it); imports.72's left the news."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.74', 'v0.8.0+imports.73', 'v0.8.0+imports.72']
-    assert _news_block() == 'v%s\n- Fixed: %s\n' % (VERSION, POPUP)
+        'v0.8.0+imports.75', 'v0.8.0+imports.74', 'v0.8.0+imports.73']
+    assert _news_block() == 'v%s\n- Fixed: %s' % (VERSION, POPUP)
 
 
 def test_the_pop_up_says_what_you_will_notice():

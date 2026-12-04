@@ -58,9 +58,11 @@ def _section():
 def test_one_version_everywhere():
     # imports.73 (a deliberate edit): imports.72 is no longer the newest release. Its entry and its news block are
     # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    # imports.75 (a deliberate edit): imports.72's block left the news (Kodi's 1,500 characters); its changelog entry
+    # keeps saying it.
     version = _addon().get('version')
     assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 72
-    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    assert 'v%s' % VERSION not in _news()
     text = _read(ADDON, 'changelog.txt')
     assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
@@ -69,14 +71,15 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     """Kodi shows at most 1,500 characters: imports.72's block leads, imports.71's follows, imports.70's left.
     imports.73 (a deliberate edit): imports.73's block leads now, imports.72's and imports.71's follow.
     imports.74 (a deliberate edit): imports.74's block leads, then imports.73's and imports.72's (now the last);
-    imports.71's left the news."""
+    imports.71's left the news. imports.75 (a deliberate edit): imports.75's block leads, then imports.74's and
+    imports.73's; imports.72's left the news, so its words are read from the pop-up part of its changelog entry."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.74', 'v0.8.0+imports.73', 'v0.8.0+imports.72']
-    block = news.split('v0.8.0+imports.72\n', 1)[1].split('v0.8.0+imports.71')[0]
-    for words in ('Up next card', "show's last seconds", 'both lines', '"You\'re Watching: ..."', '"Next @ time: ..."',
-                  'ends with "..."'):
+        'v0.8.0+imports.75', 'v0.8.0+imports.74', 'v0.8.0+imports.73']
+    block = _entry().split('--- engineering notes ---', 1)[0]
+    for words in ('Up next card', "show's last seconds", 'both its lines', '"You\'re Watching: ..."',
+                  '"Next @ time: ..."', 'ends with three dots'):
         assert words in block, words
 
 
