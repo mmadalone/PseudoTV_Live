@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.75" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.76" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -73,19 +73,16 @@
         <source>https://github.com/PseudoTV/PseudoTV_Live</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
         <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-        <news>v0.8.0+imports.75
+        <news>v0.8.0+imports.76
+- Changed: Kodi keeps less memory: the TV guide is read once, in a light way, and no idle copy of it is kept.
+- Changed: your own channels' guides are checked every hour (a setting), and a top-up that failed is tried again.
+- Changed: the library check runs when your library changes (a setting), no longer every 12 hours.
+- Fixed: an open dialog no longer costs a channel its top-up, and channels keep their place in their playlists.
+- Fixed: rating details are kept in the TV guide.
+v0.8.0+imports.75
 - Fixed: changes to your own channels in the dashboard's rows now reach the TV, and one switched back on there carries on with its episodes.
 - Fixed: a channel list or TV guide that can't be read is kept as it is and noted in Kodi's log, instead of being emptied.
-- Changed: "Add to Recordings" and "Remove Recording" are gone from the PseudoTV Live menu.
-v0.8.0+imports.74
-- Fixed: the Channel Manager in Kodi opens with your current channels. It could open with an older list, and saving it could undo changes made since in the web dashboard.
-- Fixed: "Add to Recordings", "Remove Recording" and "Add to PseudoTV Live" on a library folder now work.
-- Fixed: when Kodi briefly answers with an error, the add-on forgets it within 5 minutes instead of keeping it for days. No endless waits: if a "busy" mark is left on, saving and changing channels go ahead after 30 seconds.
-- Fixed: programme lengths are kept when the add-on is updated, no longer measured all over again.
-- Changed: opening the add-on from Kodi's add-ons menu shows the TV guide (Settings when there are no channels).
-- Fixed: a setting changed only in capital letters is saved. About ten hidden crashes are fixed too.
-v0.8.0+imports.73
-- Fixed: Kodi no longer uses about 50 MB more memory every day while this add-on runs. Its background service kept a small note for each job it ran, about 24,000 a day, and never threw them away. Nothing else changes; memory already in use comes back when Kodi restarts.</news>
+- Changed: "Add to Recordings" and "Remove Recording" are gone from the PseudoTV Live menu.</news>
         <reuselanguageinvoker>true</reuselanguageinvoker>
         <assets>
             <icon>resources/images/icon.png</icon>

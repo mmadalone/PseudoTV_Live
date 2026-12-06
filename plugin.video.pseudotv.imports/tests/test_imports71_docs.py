@@ -72,11 +72,12 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     imports.72's, then imports.71's. imports.74 (a deliberate edit): imports.74's block leads, then imports.73's and
     imports.72's; imports.71's left the news, so its words are read from the pop-up part of its changelog entry.
     imports.75 (a deliberate edit): imports.75's block leads, then imports.74's and imports.73's; imports.72's left
-    the news too."""
+    the news too. imports.76 (a deliberate edit): imports.76's block leads, then imports.75's; imports.74's and
+    imports.73's left the news too."""
     news = _news()
     assert len(news) <= 1500
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.75', 'v0.8.0+imports.74', 'v0.8.0+imports.73']
+        'v0.8.0+imports.76', 'v0.8.0+imports.75']
     block = _entry().split('--- engineering notes ---', 1)[0]
     for words in ('no longer stops by itself', 'Listening', 'Force background service to reload', 'restart Kodi'):
         assert words in block, words
