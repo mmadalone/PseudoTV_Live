@@ -27,10 +27,13 @@ import time
 import pytest
 import fake_commit_sync   # imports.69: commitSync for the in-memory channel store
 
+import xbmcvfs
+
 import imports as imports_mod
 import renderers
 import xmltvs
 from imports import Imports
+from kodi_faithful import install_files
 
 
 IID     = 'mp'
@@ -157,7 +160,13 @@ def _write(tmp_path, xmltv):
 
 
 def _load(path):
-    return xmltvs.XMLTVS(file=str(path), writable=False, m3u=_M3U())
+    """imports.76 (a deliberate edit): the guide is read through kodi_faithful.FaithfulFile (Kodi 21.3's byte
+    reads), installed for this load only. The guide copy now reads raw bytes in pieces (xmltv.read_guide: Kodi's
+    File.readBytes) and refuses text; the root xbmcvfs stub opens files in text mode, so its readBytes hands back
+    text and the load would count as failed."""
+    with pytest.MonkeyPatch.context() as patch:
+        install_files(patch, xbmcvfs)
+        return xmltvs.XMLTVS(file=str(path), writable=False, m3u=_M3U())
 
 
 def _shows(xmltv, channel):
@@ -249,8 +258,9 @@ def test_savelocked_round_trip_of_export_style_entries_is_byte_identical(env, mo
     second = tmp_path / 'second.xml'
     loaded.XMLTVFile = str(second)
     loaded.writable = True
-    # The <tv> header isn't read back (xmltv.read_data returns {}, so a load
-    # always starts a fresh header, and saves normally regenerate it);
+    # The <tv> header isn't read back (imports.76, a deliberate edit: a load
+    # never reads it, XMLTVS.loadData makes it fresh; before, xmltv.read_data
+    # returned {}), and saves normally regenerate it;
     # give both saves the same header so the guide content is what's compared.
     loaded.XMLTVDATA['data'] = dict(header)
     loaded._saveLocked(reset=False)

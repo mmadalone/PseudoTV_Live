@@ -401,15 +401,24 @@ def test_a_failing_reason_check_does_not_fail_the_build(builds, monkeypatch):
     assert run.notices == [] and run.me.restored == [CUSTOM_A]
 
 
+def _no_position(id, path, query=None, limits=None):
+    """JSONRPC.autoPagination for the stand-ins below: a read answers no stored position (as the real one for a
+    channel without one); a write is taken. imports.76 (a deliberate edit): Builder.buildList now reads the stored
+    playlist position before a walk's first page (to put it back when an interrupt leaves the page unused), so a
+    stand-in JSONRPC needs this method of the real one."""
+    return limits if limits else {"end": 0, "start": 0, "total": 0}
+
+
 def _stopped_during_the_request():
     """A library request during which the build is stopped (`state['asked']` turns True): the rig's Kodi answers
-    nothing, as it does when its walk is cut short."""
+    nothing, as it does when its walk is cut short. imports.76 (a deliberate edit): with autoPagination
+    (_no_position)."""
     state = {'asked': False}
 
     def request(citem, path, media, page, sort, filter, limits, query):
         state['asked'] = True
         return NOTHING
-    return state, types.SimpleNamespace(requestList=request)
+    return state, types.SimpleNamespace(requestList=request, autoPagination=_no_position)
 
 
 def test_a_walk_an_interrupt_stopped_writes_no_line(builds):
@@ -425,7 +434,9 @@ def test_a_walk_an_interrupt_stopped_writes_no_line(builds):
 
 def test_each_channel_starts_unmarked(builds):
     """An interrupt that came and went during the first channel's walk marks that channel only: the next channel of
-    the pass that finds nothing still writes its line (pInterrupted starts unset for each channel)."""
+    the pass that finds nothing still writes its line (pInterrupted starts unset for each channel).
+
+    imports.76 (a deliberate edit): the stand-in JSONRPC has autoPagination (_no_position)."""
     state = {'asked': 0, 'seen': False}
 
     def request(citem, path, media, page, sort, filter, limits, query):
@@ -439,7 +450,7 @@ def test_each_channel_starts_unmarked(builds):
             return True
         return False
     run = builds([channel(path=[VFS]), channel(cid=CUSTOM_B, number=6, path=[VFS])],
-                 rpc=types.SimpleNamespace(requestList=request), interrupt=interrupt)
+                 rpc=types.SimpleNamespace(requestList=request, autoPagination=_no_position), interrupt=interrupt)
     assert run.notices == [_line(CUSTOM_B, 6, 'nothing found')] and state['asked'] == 2
 
 

@@ -441,15 +441,22 @@ class BuildSelf(object):
     """Just enough of a Builder for one REAL buildChannels pass (test_imports74_activity_waits' shape, carried on
     through the per-channel loop). make_builder binds the real log, notice, buildList, buildFileList,
     noticeFailure and _failureReason (and buildVideo when no `video` stand-in is given); the rest record.
-    `rpc`: Builder.jsonRPC (a real JSONRPC); else `requests`, the answers of jsonRPC.requestList in turn."""
+    `rpc`: Builder.jsonRPC (a real JSONRPC); else `requests`, the answers of jsonRPC.requestList in turn.
+
+    imports.76 (a deliberate edit): the stand-in JSONRPC (no `rpc`) also has autoPagination, as the real one: a
+    read answers no stored position, as JSONRPC.autoPagination does for a channel without one, and a write is
+    recorded in `positions`. Builder.buildList now reads the channel's stored playlist position before a walk's
+    first page, to put it back when the page goes unused (an interrupt); it read it only after an interrupt, on
+    a path that never ran."""
     pRequestFailed = False
 
     def __init__(self, video=None, requests=None, rpc=None):
         self.service = types.SimpleNamespace(_interrupt=lambda: False, _suspend=lambda wait=1.0: False,
                                              _que=lambda *a, **k: None, tasks=types.SimpleNamespace(chkChannels=None))
         self.monitor = types.SimpleNamespace(abortRequested=lambda: False)
-        self.channels, self.requests, self.asked = _ChannelStore(), list(requests or []), []
-        self.jsonRPC = rpc if rpc is not None else types.SimpleNamespace(requestList=self._request)
+        self.channels, self.requests, self.asked, self.positions = _ChannelStore(), list(requests or []), [], []
+        self.jsonRPC = rpc if rpc is not None else types.SimpleNamespace(requestList=self._request,
+                                                                          autoPagination=self._position)
         self.resets, self.snapshots, self.restored, self.rebuilt, self.scheduled = [], [], [], [], []
         self.pDialog, self.pCount, self.pMSG, self.pName, self.pHeader, self.pErrors = None, 0, '', '', '', []
         self.loopback, self.filter, self.sort, self.query = None, {}, {}, {}
@@ -460,6 +467,12 @@ class BuildSelf(object):
     def _request(self, citem, path, media, page, sort, filter, limits, query):
         self.asked.append(path)
         return self.requests.pop(0)
+
+    def _position(self, id, path, query=None, limits=None):
+        """JSONRPC.autoPagination: a read (no limits) answers no stored position; a write is recorded."""
+        if not limits: return {"end": 0, "start": 0, "total": 0}
+        self.positions.append((id, path, dict(limits)))
+        return limits
 
     def _waitForImportsSync(self):
         return True
@@ -516,7 +529,12 @@ def build(monkeypatch):
     notices, result). `store`: Builder.channels (a real Channels copy) in place of the recorder; `interrupt`: the
     service's _interrupt; `abort`: the monitor's abortRequested. The build's own log lines go to `lines`
     ((message, level)) and its always-written ones to `notices`; the once-per-session memory of the failure lines
-    starts empty for each test."""
+    starts empty for each test.
+
+    imports.76 (a deliberate edit): the M3U and XMLTVS stand-ins accept the guide copy's new `load` keyword and
+    record each copy made (`loads`: ('M3U', writable) and ('XMLTVS', writable, load)), and a preview no longer gets
+    the guide copies put on the Builder by the rig: Builder.buildChannels makes a preview's own copies (a read-only
+    playlist and an empty read-only guide, load=False), since the class-level copies it used are gone."""
     import builder as builder_mod
     props, settings, lines, notices = _Props(), _Settings(), [], []
     monkeypatch.setattr(builder_mod, 'PROPERTIES', props)
@@ -531,16 +549,17 @@ def build(monkeypatch):
             interrupt=None, abort=None):
         guide = Guide() if guide is None else guide
         playlist = Playlist() if playlist is None else playlist
-        monkeypatch.setattr(builder_mod, 'M3U', lambda writable=False: playlist)
-        monkeypatch.setattr(builder_mod, 'XMLTVS', lambda writable=False, m3u=None: guide)
+        loads = []
+        monkeypatch.setattr(builder_mod, 'M3U', lambda writable=False: loads.append(('M3U', writable)) or playlist)
+        monkeypatch.setattr(builder_mod, 'XMLTVS',
+                            lambda writable=False, m3u=None, load=True: loads.append(('XMLTVS', writable, load)) or guide)
         me = make_builder(builder_mod, video=video, requests=requests, rpc=rpc)
         if store is not None: me.channels = store                  # a real Channels copy (Builder.channels)
         if interrupt is not None: me.service._interrupt = interrupt
         if abort is not None: me.monitor = types.SimpleNamespace(abortRequested=abort)
-        if preview: me.m3u, me.xmltv = playlist, guide
         result = builder_mod.Builder.buildChannels(me, channels, preview=preview, silent=False)
         return types.SimpleNamespace(result=result, me=me, guide=guide, playlist=playlist, props=props,
-                                     settings=settings, lines=lines, notices=notices, module=builder_mod)
+                                     settings=settings, lines=lines, notices=notices, module=builder_mod, loads=loads)
     return run
 
 
@@ -750,8 +769,16 @@ class _TaskProps(object):
 
 
 def _queue_rig(env, monkeypatch):
+    """The service's queue with the REAL chkQueTimer, _chkEpochTimer, _chkPropTimer and chkChanged (compiled from
+    tasks.py) over the dashboard's prop timers; every other timed task is idle (never due here).
+
+    imports.76 (a deliberate edit): chkQueTimer now calls Tasks._chkLibraryCheck (the library check by
+    Library_Check_Mode; compiled too, with _libraryScanning, which it hands on, and checks_helpers in the globals:
+    nothing is due here, so no scan is asked about) and registers the guide check, whose job is chkChannels (idle
+    here like the other timed tasks: its timer is never due)."""
     import heapq
     import builder as builder_mod
+    import checks_helpers
     import cqueue
     from kodi_faithful import compile_method
     session_copy = env.open()                                     # Builder.channels: loaded once per Kodi session
@@ -775,7 +802,8 @@ def _queue_rig(env, monkeypatch):
     # compiled from the file with these globals (the suite's pattern, test_imports71_discovery_saves).
     task_globals = dict(PROPERTIES=_TaskProps(env.props), Builder=builder_factory, Channels=type(session_copy),
                         BUILTIN=types.SimpleNamespace(isPlaying=lambda: False), xbmc=xbmc, time=time,
-                        SETTINGS=types.SimpleNamespace(getSettingInt=lambda key: 12, getSettingBool=lambda key: False))
+                        SETTINGS=types.SimpleNamespace(getSettingInt=lambda key: 12, getSettingBool=lambda key: False),
+                        checks_helpers=checks_helpers)
     monkeypatch.setattr(cqueue.CustomQueue, 'min_heap', [])
     # _interrupt answers True only so that _push never starts the queue's own thread: the rig pops on this one
     svc = types.SimpleNamespace(isClient=False, _interrupt=lambda: True, _suspend=lambda wait=0: False,
@@ -792,9 +820,10 @@ def _queue_rig(env, monkeypatch):
         task.__name__ = name
         return task
     for name in ('chkVersion', 'chkKodiSettings', 'chkCacheClean', 'chkDiscovery', 'chkQUES', 'chkFiles',
-                 'chkLibrary', 'chkPVRRefresh', 'chkServiceChannels'):
+                 'chkLibrary', 'chkPVRRefresh', 'chkServiceChannels', 'chkChannels'):
         setattr(tasks, name, idle(name))
-    for name in ('chkQueTimer', '_chkEpochTimer', '_chkPropTimer', 'chkChanged', 'getChannels'):
+    for name in ('chkQueTimer', '_chkEpochTimer', '_chkPropTimer', 'chkChanged', 'getChannels', '_chkLibraryCheck',
+                 '_libraryScanning'):
         setattr(tasks, name, types.MethodType(compile_method('tasks.py', 'Tasks', name, **task_globals), tasks))
     svc.tasks = tasks
     ran = []

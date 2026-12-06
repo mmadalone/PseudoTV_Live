@@ -108,7 +108,21 @@ class Library(object):
 
     def hasLibrary(self, type):
         return len(self.libraryDATA['library'].get(type,[])) > 0
-        
+
+
+    def publishLibrary(self, types) -> bool:
+        """madteevee (imports fork, imports.76): the has.<type> flags (PROPERTIES.setLibrary; the
+        first-run autotune reads them) for `types`, from library.json as it was read, as a walk
+        would publish them (setLibrary), without walking the library. Tasks.chkLibraryStart: in
+        'When the library changes' mode no walk runs at start. True when any of `types` is listed."""
+        listed = False
+        for type in types:
+            state = self.hasLibrary(type)
+            PROPERTIES.setLibrary(type, state)
+            listed = listed or state
+        self.log('publishLibrary, types = %s, listed = %s'%(len(types),listed))
+        return listed
+
         
     def updateLibrary(self, types, silent=False, complete=False):
         # madteevee (imports fork): diagnostic logging added 2026-05-11.
@@ -142,7 +156,10 @@ class Library(object):
                         self.log("updateLibrary, [%s] cache hit (items = %d)" % (type, len(items)))
                     if items is None:
                         self.log("updateLibrary, [%s] requeueing chkLibrary (items still None after func)" % (type))
-                        self.service._que(self.service.tasks.chkLibrary,2,*(type,silent))
+                        # madteevee (imports fork, imports.76): the type in a list, as chkLibrary walks
+                        # `types`; the bare name made it walk the name's letters ('P', 'l', ...) and
+                        # fail at the first one (KeyError, logged as the queue's '_start, failed!').
+                        self.service._que(self.service.tasks.chkLibrary,2,*([type],silent))
                     else:
                         complete = self.setLibrary(type,items)
                         self.log("updateLibrary, [%s] complete = %s (total %.2fs)" % (type, complete, _time.time() - _t_start))

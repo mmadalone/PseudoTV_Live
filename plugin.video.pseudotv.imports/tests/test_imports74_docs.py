@@ -304,13 +304,22 @@ def test_the_counts_in_the_docs_agree():
     for placeholder in ('DOCS_COUNT', 'SUITE_COUNT', 'BREAK_COUNT'): assert placeholder not in notes + section
 
 
+# imports.76 (a deliberate edit): the two settings imports.76 adds (see the test below).
+IMPORTS76_SETTINGS = ('Guide_Check_Interval', 'Library_Check_Mode')
+
+
 def test_the_setting_definitions_are_unchanged():
     """imports.74 changes no setting: the (id, type, default) of each of the 115 settings hash as at imports.70-73, so
-    a rollback needs no settings migration."""
+    a rollback needs no settings migration.
+
+    imports.76 (a deliberate edit): imports.76 adds two settings, Guide_Check_Interval and Library_Check_Mode
+    (IMPORTS76_SETTINGS); they are left out here, so the other 115 still hash as this release left them.
+    """
     rows = []
     for node in ET.parse(os.path.join(ADDON, 'resources', 'settings.xml')).iter('setting'):  # noqa: S314 -- the add-on's own
         default = node.find('default')
         text = (default.text or '') if default is not None else ''
+        if node.get('id') in IMPORTS76_SETTINGS: continue
         rows.append('%s|%s|%s' % (node.get('id'), node.get('type'), text))
     digest = hashlib.sha256('\n'.join(sorted(rows)).encode('utf-8')).hexdigest()
     assert (len(rows), digest) == (115, 'c9ee9ecbbdd28acc9eff53f061d6c6a58fcfd428f20f276b520137d8ce542801')

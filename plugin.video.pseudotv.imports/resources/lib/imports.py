@@ -2284,6 +2284,11 @@ class Imports(object):
                 # programmes vanished from pseudotv.xml within seconds of
                 # being written. Read disk fresh, extract Custom-suffix
                 # items, append the ones we don't already have.
+                # madteevee (imports fork, imports.76): kept (the only guard
+                # against Custom items another writer put on disk); it now runs
+                # once per batched top-up instead of once per channel. See the
+                # release of the copy below.
+                disk = disk_channels = disk_programmes = None
                 try:
                     from xmltvs import XMLTVS as _Xdisk
                     disk = _Xdisk(writable=False)
@@ -2320,10 +2325,16 @@ class Imports(object):
                     if added_chans or added_progs:
                         self.log('syncAll, merged %d Custom channels + %d programmes from disk before flush'
                                  % (added_chans, added_progs), level=xbmc.LOGINFO)
-                    del disk
                 except Exception as e:
                     self.log('syncAll, Custom-merge from disk failed (force-flush will proceed without it): %s'
                              % e, level=xbmc.LOGWARNING)
+                # madteevee (imports fork, imports.76): the fresh disk copy (the
+                # whole guide again, about 92 MB on the box) is let go here,
+                # before the render adds its own peak; the Custom items merged
+                # above stay in this sync's copy. `del disk` alone left
+                # disk_channels / disk_programmes holding its lists until
+                # syncAll returned, and an error in the merge left all three.
+                disk = disk_channels = disk_programmes = None
 
                 # imports.13 / C#10 Follow-up A: renderers + write_atomic
                 # moved to module-level resources/lib/renderers.py (used to

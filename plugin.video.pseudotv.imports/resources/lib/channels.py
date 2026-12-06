@@ -292,7 +292,8 @@ class Channels(object):
         # Outside the lock: _setSetting is a Kodi setting write (only when the
         # count changed). "Has channels" was set only by setChannels before;
         # the sync now saves through commitSync, and autotune's first-run
-        # prompt and chkChannels' batching read it.
+        # prompt reads it (madteevee (imports fork, imports.76): chkChannels
+        # no longer does; it queues one batched job either way).
         try:
             self._setSetting()
             PROPERTIES.setHasChannels(len(self.channelDATA.get('channels') or []) > 0)

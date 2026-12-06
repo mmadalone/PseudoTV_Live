@@ -27,6 +27,7 @@ import types
 
 import pytest
 
+import checks_helpers
 import loopguard_helpers
 from kodi_faithful import (KODI_LOG, SETTING_TYPES, FaithfulService, FaithfulWindows, compile_method, install_windows,
                            lib_constant, lib_source, lib_strings)
@@ -492,7 +493,14 @@ class LoopRig(object):
     closes after `hours`; `at(t, fn)` runs fn when the rig clock reaches T0 + t (inside a wait, as Kodi
     goes on). imports.71 (part 2): a failed pass goes through the real loop guard (_passFailed), which
     writes it and lets the loop go on, as on the box; run() then fails with the first such failure, since
-    these tests expect none (the guard must not hide a mistake in this rig's wiring)."""
+    these tests expect none (the guard must not hide a mistake in this rig's wiring).
+
+    imports.76 (a deliberate edit): chkQueTimer now calls Tasks._chkLibraryCheck where it registered the library
+    walk's timer itself (the library check by Library_Check_Mode), and registers the guide check ('chkGuides',
+    chkChannels every Guide_Check_Interval hours, host only) after the chkChanged line. The rig compiles
+    _chkLibraryCheck and _libraryScanning with chkQueTimer (checks_helpers and a BUILTIN.getInfoBool that reports
+    no library scan in its globals) and records chkChannels like the other tasks. Without them the real
+    chkQueTimer would fail on every host pass at the missing _chkLibraryCheck (the queue writes that and goes on)."""
 
     def __init__(self, env, channels, client=False, hours=1.0):
         import cqueue
@@ -545,11 +553,13 @@ class LoopRig(object):
         tasks = types.SimpleNamespace(service=svc, log=lambda *a, **k: None,
                                       getChannels=lambda: copy.deepcopy(rig.disk))
         for name in ('chkVersion', 'chkKodiSettings', 'chkCacheClean', 'chkDiscovery', 'chkQUES', 'chkFiles',
-                     'chkLibrary', 'chkPVRRefresh', 'chkChanged', '_host', '_client'):
+                     'chkLibrary', 'chkPVRRefresh', 'chkChanged', 'chkChannels', '_host', '_client'):
             setattr(tasks, name, recorder(name))
         tasks._chkPropTimer = lambda key, func, priority=-1, *a, **k: None
-        tg = dict(PROPERTIES=env.properties, SETTINGS=env.settings, time=types.SimpleNamespace(time=lambda: rig.t))
-        for name in ('chkQueTimer', '_chkEpochTimer', 'chkServiceChannels'):
+        tg = dict(PROPERTIES=env.properties, SETTINGS=env.settings, time=types.SimpleNamespace(time=lambda: rig.t),
+                  checks_helpers=checks_helpers,
+                  BUILTIN=types.SimpleNamespace(getInfoBool=lambda key, param='Library': False))
+        for name in ('chkQueTimer', '_chkEpochTimer', 'chkServiceChannels', '_chkLibraryCheck', '_libraryScanning'):
             setattr(tasks, name, types.MethodType(compile_method('tasks.py', 'Tasks', name, **tg), tasks))
         svc.tasks = tasks
         svc.channels = copy.deepcopy(channels)                  # Service.__init__: self.tasks.getChannels()

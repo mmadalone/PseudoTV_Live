@@ -38,8 +38,8 @@ every save of the add-on's settings makes Kodi rebuild the add-on's oldest live 
 place, and while it re-parses settings.xml its typed getters raise. The repo-root xbmcaddon stub can't
 show that: its typed getters never raise (a missing id reads 0 or False), its handles share one dict
 (or none), and it knows no settings.xml type, no default and no reload.
-  - SETTING_TYPES: {id: (type, default text)} from the add-on's real resources/settings.xml (115
-    settings, 18 of them strings; the commented-out ones are not settings, as for Kodi's parser).
+  - SETTING_TYPES: {id: (type, default text)} from the add-on's real resources/settings.xml (117
+    settings since imports.76, 18 of them strings; the commented-out ones are not settings, as for Kodi's parser).
   - FaithfulAddon: one xbmcaddon.Addon object, with its own settings loaded on first use and Kodi's
     rules for an undefined id, a wrong type and the two phases of the in-place reload.
   - FaithfulAddons: xbmcaddon.Addon itself: every call builds a NEW handle; a save rewrites the user

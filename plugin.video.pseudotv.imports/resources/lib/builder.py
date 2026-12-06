@@ -39,6 +39,12 @@ from seasonal   import Seasonal
 # sync before loading the guide files (Builder._waitForImportsSync).
 IMPORTS_SYNC_WAIT_MAX_SECS = 300
 
+# madteevee (imports fork, imports.76): longest a build waits, at one spot, for a
+# pause to end (Kodi's settings or a dialog open; Builder._waitWhileSuspended).
+# After it the remaining channels are queued again: the queue holds them while
+# the pause lasts.
+BUILD_SUSPEND_WAIT_MAX_SECS = 300
+
 # madteevee (imports fork, imports.75): the (channel id, reason) pairs whose "nothing built"
 # line (Builder.noticeFailure) this session has written: each pair once per session (the
 # user's imports.71 rule: each different failure once, no reminder lines). Module level,
@@ -75,21 +81,22 @@ class Service(object):
 
 class Builder(object):
     xsp      = XSP()
-    # v.45: read-only fallbacks. buildChannels constructs fresh writable
-    # M3U/XMLTVS instances per-build (~line 320) and assigns them as instance
-    # attrs, shadowing these class-level objects. writable=False makes
-    # __del__'s _save() a no-op (m3u.py:75-79, xmltvs.py:40-44), so process
-    # exit / module teardown / addon disable can't persist this frozen-at-
-    # import-time state to disk and clobber post-import builds. Verified
-    # zero external accessors of Builder.m3u / Builder.xmltv across the
-    # codebase; these stay declared as defensive fallbacks only.
-    m3u      = M3U(writable=False)
-    xmltv    = XMLTVS(writable=False, m3u=m3u)
+    # madteevee (imports fork, imports.76): no class-level guide or playlist
+    # copy. Since v.45 buildChannels gives every build its own fresh M3U/XMLTVS
+    # (writable for a build; imports.76: read-only and empty for a preview) as
+    # instance attributes, so the class-level read-only copies, loaded once
+    # when this module was imported, were never read: they only held the whole
+    # guide (about 92 MB on the box) for the whole session and made every
+    # importer of this module (the Channel Manager, context_create, autotune)
+    # parse the guide before it opened. None until buildChannels sets them;
+    # only buildChannels and the methods it runs read them.
+    m3u      = None
+    xmltv    = None
     channels = Channels(writable=True)
     seasonal = Seasonal()
     loopback = None
     pRequestFailed = False # madteevee (imports fork, imports.75): a library request of the channel being built failed (buildList; noticeFailure's reason)
-    pInterrupted   = False # madteevee (imports fork, imports.75): the channel's library walk stopped for an interrupt or Kodi closing (buildFileList; no noticeFailure line)
+    pInterrupted   = False # madteevee (imports fork, imports.75): the channel's library walk stopped for an interrupt or Kodi closing (buildFileList; no noticeFailure line); imports.76: or a pause past its limit (buildFiles, buildVideo), and the walk ends there
     
     def __init__(self, service=None):
         if service  is None:
@@ -207,7 +214,10 @@ class Builder(object):
         """v.24: Capture this channel's M3U + XMLTV state for potential restore.
         Stored under self._build_snapshots[citem['id']] until popped (success
         path) or replayed (failure path). Uses deepcopy because the underlying
-        dicts/lists are mutable shared state on class-level M3U/XMLTVS instances.
+        dicts/lists are mutable state that the build changes in place.
+        madteevee (imports fork, imports.76): they are this build's own M3U/XMLTVS
+        copies (there are no class-level ones any more); one batched build
+        builds many channels on the same copies.
         """
         chid = citem.get('id')
         if not chid: return
@@ -329,6 +339,41 @@ class Builder(object):
             waited += 1
         if waited:
             self.log('buildChannels, waited %ds for the running import sync to finish' % (waited), xbmc.LOGINFO)
+        return True
+
+
+    def _waitWhileSuspended(self, citem, max_wait=BUILD_SUSPEND_WAIT_MAX_SECS) -> bool:
+        """madteevee (imports fork, imports.76): while the service is paused
+        (Kodi's settings or a dialog are open: Service._suspend), wait in
+        1-second steps for the pause to end, then go on building from where the
+        build stands. Modelled on _waitForImportsSync. Before, a pause made the
+        channel loop restore the channel and go on to the next one after one
+        CPU_CYCLE: in one batched build (imports.76: every top-up is one job)
+        each remaining channel would have been skipped, with nothing queued
+        again. A job per channel avoided that only because the queue itself
+        does not start jobs while paused.
+
+        True when the pause is over (at once when there is none): carry on.
+        False when the wait stopped: the service was interrupted or Kodi is
+        closing (checked before the limit; the 1-second wait ends as soon as
+        Kodi starts to close), or the pause lasted max_wait seconds. The
+        caller then stops as for an interrupt (the channel loop restores the
+        channel and queues the remaining channels again; the queue holds them
+        while the pause lasts)."""
+        waited = 0
+        while self.service._suspend(CPU_CYCLE):
+            if self.service._interrupt() or self.monitor.abortRequested():
+                self.log('[%s] _waitWhileSuspended, stopped waiting for the pause to end after %ds (abort/interrupt)' % (citem.get('id'), waited), xbmc.LOGINFO)
+                return False
+            if waited >= max_wait:
+                self.log('[%s] _waitWhileSuspended, still paused after %ds -- stopped' % (citem.get('id'), waited), xbmc.LOGWARNING)
+                return False
+            if self.monitor.waitForAbort(1.0):
+                self.log('[%s] _waitWhileSuspended, stopped waiting for the pause to end after %ds (abort)' % (citem.get('id'), waited), xbmc.LOGINFO)
+                return False
+            waited += 1
+        if waited:
+            self.log('[%s] _waitWhileSuspended, waited %ds for the pause to end' % (citem.get('id'), waited), xbmc.LOGINFO)
         return True
 
 
@@ -555,13 +600,14 @@ class Builder(object):
                 # this — preview is a non-persistent dry run; constructing
                 # fresh writable=True instances would let M3U.__del__ persist
                 # any mid-preview mutations (e.g. __clrStation matching by
-                # url at m3u.py:387-390) to disk on Builder GC. Class-level
-                # fallbacks at lines 53-62 are now writable=False so they
-                # don't compete with these instances at shutdown. Closures
+                # url at m3u.py:387-390) to disk on Builder GC.
+                # madteevee (imports fork, imports.76): the class-level
+                # read-only fallbacks are gone; a preview gets its own
+                # read-only copies (the `else` below). Closures
                 # defined below capture `self` and resolve self.m3u/self.xmltv
                 # at call time, so they see these fresh instances automatically.
-                # Same applies to v.24 snapshot/restore at builder.py:138-182.
-                # FORK_NOTES priority #4 (small-fix scope).
+                # Same applies to v.24 snapshot/restore (_snapshotChannel /
+                # _restoreChannel). FORK_NOTES priority #4 (small-fix scope).
                 if not preview:
                     # imports.59 (S16): let a running import sync finish
                     # before loading the guide files. chkImports defers while
@@ -593,6 +639,15 @@ class Builder(object):
                         self.log('buildChannels, build skipped: %s could not be read; kept as it is'
                                  % (', '.join(unreadable),), xbmc.LOGERROR)
                         return
+                else:
+                    # madteevee (imports fork, imports.76): a preview (the Channel
+                    # Manager's dry run of one channel; its id is random, so the
+                    # guide holds nothing of it) gets its own read-only playlist
+                    # copy and an EMPTY guide copy that reads nothing (load=False):
+                    # the empty guide answers it the same, and neither copy can
+                    # save. It used the class-level copies, which are gone.
+                    self.m3u   = M3U(writable=False)
+                    self.xmltv = XMLTVS(writable=False, m3u=self.m3u, load=False)
                 # madteevee (imports fork, imports.75): each record as this build
                 # got it from the queue, before _verify and the build change it,
                 # for the compare-and-set of its save below (Channels._mergeRecords,
@@ -656,6 +711,7 @@ class Builder(object):
                             updated      = set()
                             self.pRequestFailed = False # imports.75: per channel (noticeFailure's reason)
                             self.pInterrupted   = False # imports.75: per channel (no noticeFailure line after an interrupt)
+                            self.pErrors        = []    # madteevee (imports fork, imports.76): per channel; one batch builds every due channel, so one channel's errors no longer show under the next
                             self.pCount  = int(idx+1*100)//len(channels)
                             self.pMSG    = '%s: %s'%(LANGUAGE(32144),LANGUAGE(32212))
                             self.pHeader = ADDON_NAME
@@ -722,24 +778,26 @@ class Builder(object):
                                 start = roundTimeDown(now, offset=60)
                                 # imports.63: provisional (the start > 0 gate and the 'Building' label); Builder._rebuildStart sets the real start right before addScheduling
                             self.log('[%s] buildChannels, preview = %s, rules = %s, _update = %s'%(citem['id'],preview,citem.get('rules',{}),_update))
-                            if self.service._interrupt():
-                                self.log("[%s] buildChannels, _interrupt"%(citem['id']))
+                            # madteevee (imports fork, imports.76): a pause (Kodi's settings or
+                            # a dialog open) WAITS for its end, up to BUILD_SUSPEND_WAIT_MAX_SECS
+                            # (_waitWhileSuspended), and the channel is then built. It used to
+                            # restore the channel and skip to the next one: in the one batched
+                            # top-up job every remaining channel would be skipped, with nothing
+                            # queued again. A wait that stopped (an interrupt, Kodi closing, or
+                            # the limit) takes the interrupt branch: restore, and queue this
+                            # channel and the rest again.
+                            halted = self.service._suspend(CPU_CYCLE) and not self._waitWhileSuspended(citem)
+                            if halted or self.service._interrupt():
+                                self.log("[%s] buildChannels, %s"%(citem['id'], 'stopped while paused' if halted else '_interrupt'))
                                 self.pErrors = [LANGUAGE(32160)]
                                 # v.24: restore the pre-clear snapshot before bailing — without
-                                # this the in-memory M3U/XMLTV stays wiped and a later __setStation
-                                # (this Builder lifetime or class-shared mutation across instances)
-                                # would persist the wipe to disk.
+                                # this the in-memory M3U/XMLTV stays wiped and a later save
+                                # (imports.76: the import sync's flush after this loop, which
+                                # writes this build's own copies) would persist the wipe to disk.
                                 self._restoreChannel(citem)
                                 if hasattr(self.service,'_que'): self.service._que(self.service.tasks.chkChannels,3,*(channels[idx:],silent))
                                 break
-                            elif self.service._suspend(CPU_CYCLE):
-                                self.log("[%s] buildChannels, _suspend"%(citem['id']))
-                                # v.24: restore so the next iteration's __setStation doesn't save
-                                # this channel's cleared state from the failed mid-build interrupt.
-                                self._restoreChannel(citem)
-                                self.monitor.waitForAbort(CPU_CYCLE)
-                                continue
-                            elif _update or _changed:                       
+                            elif _update or _changed:
                                 if    preview:           self.pMSG = LANGUAGE(32236)                           #Preview
                                 elif  start == fallback: self.pMSG = '%s %s'%(LANGUAGE(30014),LANGUAGE(30223)) #Building
                                 else:                    self.pMSG = '%s %s'%(LANGUAGE(32022),LANGUAGE(30223)) #Updating
@@ -795,13 +853,16 @@ class Builder(object):
                                 # buildVideo can return True (Valid Channel w/o programmes — BUILD_AT_MAX),
                                 # an empty list (paginate-stalled), or False mid-suspend — none of those
                                 # mean the channel is gone. Keep prior M3U/XMLTV state so the next
-                                # chkLibrary cycle can retry. M3U/XMLTV are removed via channel manager
+                                # guide check (madteevee (imports fork, imports.76): chkQueTimer's
+                                # 'chkGuides', every Guide_Check_Interval hours; it was the next library
+                                # walk's) can retry. M3U/XMLTV are removed via channel manager
                                 # only — never from the build path. Mirrors master B3's behavior.
                                 # v.24: B3 covered the case where __clrStation hadn't run. When
                                 # __hasChanged DID fire __clrStation earlier this iteration, the
                                 # snapshot taken before the clear is now restored so the cleared
                                 # state never reaches __setStation below. Without this the
-                                # class-level shared M3U/XMLTV would persist the wipe.
+                                # build's M3U/XMLTV copies (imports.76: shared by every channel of
+                                # the batch) would persist the wipe.
                                 self._restoreChannel(citem)
                                 self.log('[%s] buildChannels, preserving M3U/XMLTV across transient empty (snapshot restored if __clrStation ran)'%(citem['id']), xbmc.LOGWARNING)
                             __setStation()
@@ -929,14 +990,23 @@ class Builder(object):
         #Primary rule for handling fileList injection bypassing channel building below.
         if not _validFileList(fileArray): #if valid array bypass channel building
             for idx, paths in enumerate(citem.get('path',[])):
-                if self.service._interrupt():
-                    self.log("[%s] buildVideo, _interrupt"%(citem['id']))
+                # madteevee (imports fork, imports.76): a pause (Kodi's settings or a dialog open)
+                # waits here for its end, up to BUILD_SUSPEND_WAIT_MAX_SECS (_waitWhileSuspended),
+                # then builds this same path. It used to SKIP the path (`continue`): a channel of one
+                # playlist then built nothing and logged "nothing found" (the likely cause of
+                # 2026-12-06's empty top-up: a dialog opened on the TV right after the reboot). A wait
+                # that stopped (an interrupt, Kodi closing, or the limit), or an earlier path's walk
+                # that stopped (pInterrupted), stops the channel's walk like an interrupt, which also
+                # sets pInterrupted: no "nothing found" line for it. The paths already read are built:
+                # their playlist positions have moved on, so dropping them (as an interrupt here did)
+                # skipped a page of each (2026-12-06 review); with none read it returns [] as before.
+                halted = self.pInterrupted or (self.service._suspend(CPU_CYCLE) and not self._waitWhileSuspended(citem))
+                if halted or self.service._interrupt():
+                    self.log("[%s] buildVideo, %s"%(citem['id'], 'stopped while paused' if halted else '_interrupt'))
+                    self.pInterrupted = True
                     self.pDialog = DIALOG._updateProgress(self.pDialog, self.pCount, message='%s: %s'%(LANGUAGE(32144),LANGUAGE(32213)),header=self.pHeader)
+                    if _validFileList(fileArray): break
                     return []
-                elif self.service._suspend(CPU_CYCLE):
-                    self.log("[%s] buildVideo, _suspend"%(citem['id']))
-                    self.monitor.waitForAbort(CPU_CYCLE)
-                    continue
                 else:
                     if   self.xsp.isXSP(paths):           paths = self.xsp.parseXSP(citem['id'], paths)# smartplaylist - convert tvshows types to multi-path, apply sort methods
                     elif isinstance(paths,(str,bytes)): paths = [paths]
@@ -950,6 +1020,10 @@ class Builder(object):
                         self.pDialog = DIALOG._updateProgress(self.pDialog, self.pCount, message=f'{self.pName}',header=self.pHeader)
                         fileList = self.buildFileList(citem, self.runActions(RULES_ACTION_CHANNEL_BUILD_PATH, citem, path, inherited=self), 'video', self.limit, self.sort, self.limits, self.query)
                         if isinstance(fileList,list): fileArray.append(fileList)
+                        # madteevee (imports fork, imports.76): this path's walk stopped (pInterrupted: an
+                        # interrupt, Kodi closing, or buildFiles' pause past its limit): no further path is
+                        # walked; each would only stop again, or wait again.
+                        if self.pInterrupted: break
                         if validate and len(fileList) > 0: break
                         self.log("[%s]  buildVideo, validate = %s, fileList [%s/%s], path [%s/%s]\n%s, "%(citem['id'],validate,len(fileList),(sum(len(sublist) for sublist in fileArray)),cnt,self.limit,path))
         
@@ -1008,6 +1082,15 @@ class Builder(object):
                 self.pDialog = DIALOG._updateProgress(self.pDialog, self.pCount, message='%s: %s'%(LANGUAGE(32144),LANGUAGE(32213)), header=self.pHeader)
                 self.pInterrupted = True # madteevee (imports fork, imports.75): not "nothing found" (noticeFailure)
                 return []
+            elif self.pInterrupted:
+                # madteevee (imports fork, imports.76): buildFiles stopped this walk on a page (a pause
+                # past BUILD_SUSPEND_WAIT_MAX_SECS, or an interrupt that has cleared since) and buildList
+                # put the page's playlist position back: the walk ends here, with what it read before.
+                # It went on (2026-12-06 review): a pause still open waited here with no limit, then
+                # the same page was asked for again and dropped as a loopback: nothing built, a
+                # "nothing found" line, and the page's position moved on after all.
+                self.log("[%s] buildFileList, buildFiles stopped the page: the walk ends"%(citem['id']))
+                break
             elif self.service._suspend():
                 self.log("[%s] buildFileList, _suspend"%(citem['id']))
                 self.pDialog = DIALOG._updateProgress(self.pDialog, self.pCount, message='%s: %s'%(LANGUAGE(32144),LANGUAGE(32145)), header=self.pHeader)
@@ -1060,6 +1143,13 @@ class Builder(object):
         self.log("[%s] buildList, media = %s, path = %s\npage = %s, sort = %s, query = %s, limits = %s\ndirItem = %s"%(citem['id'],media,path,page,sort,query,limits,dirItem))
         nlimits = limits
         errors  = {}
+        # madteevee (imports fork, imports.76): the channel's playlist position as stored before this
+        # page (T5), for the rollback below: the stored one for a walk's first page (an 'end' of -1,
+        # which requestList replaces with the stored position), else the limits this page starts
+        # from (the previous page's, which requestList stored). requestList stores the position
+        # after this page as soon as Kodi answers.
+        if limits.get('end',-1) == -1: before = self.jsonRPC.autoPagination(citem['id'], path, query)
+        else:                          before = limits
         items   = self.runActions(RULES_ACTION_CHANNEL_REQUEST_FILELIST_PRE, citem, [], inherited=self)
         items, nlimits, errors = self.jsonRPC.requestList(citem, path, media, page, sort, self.filter, limits, query)
         items = self.runActions(RULES_ACTION_CHANNEL_REQUEST_FILELIST_POST, citem, items, inherited=self)
@@ -1082,7 +1172,17 @@ class Builder(object):
         elif items:
             self.loopback = items
             fileList, dirList = self.buildFiles(citem, path, items, media, page, sort, limits, dirItem, query)
-            if len(fileList) == 0 and path in dirList: self.jsonRPC.autoPagination(citem['id'], path, query, limits) #rollback pagination limits due to _interrupt
+            # madteevee (imports fork, imports.76): the rollback after an interrupt now runs. buildFiles
+            # stops with ([], [{'file': path}]) (only an interrupt, Kodi closing, or a pause past its
+            # limit: a pause waits in place), and the page's items were not used, so the position goes
+            # back to where it stood before this page. It compared `path` with that list of dicts and
+            # never matched: the position stayed moved on by the unused page, up to Page_Limit (500 on
+            # the box) episodes skipped. Never this page's own starting limits: for a first page they
+            # hold the 'end' of -1, which would store a restart at episode 1.
+            if len(fileList) == 0 and {'file':path} in dirList:
+                self.log("[%s] buildList, the page was not used: the playlist position goes back to %s"%(citem['id'],before))
+                self.jsonRPC.autoPagination(citem['id'], path, query, before)
+                nlimits = before
             self.log("[%s] buildList, returning fileList [%s], dirList [%s]"%(citem['id'],len(fileList),len(dirList)))
             return fileList, dirList, nlimits, errors
 
@@ -1102,8 +1202,17 @@ class Builder(object):
             fileType    = item.get('filetype','file')
             self.fCount = int(idx*100)//len(items)
             if not item.get('type'):  item['type'] = query.get('key','files')
-            if self.service._interrupt() or self.service._suspend():
-                self.log("[%s] buildFiles, _interrupt/_suspend"%(citem['id']))
+            # madteevee (imports fork, imports.76): a pause waits here for its end (_waitWhileSuspended,
+            # up to BUILD_SUSPEND_WAIT_MAX_SECS), then this page goes on from this item. It used to drop
+            # the page and ask for the folder again, which used up one of the walk's folder levels
+            # (Recursive_Depth): a second pause ended the walk with nothing. So the marker below now
+            # means an interrupt, Kodi closing or a pause past its limit, and buildList rolls the
+            # playlist position back for it. pInterrupted ends the channel's walk there (buildFileList,
+            # buildVideo) and keeps the "nothing found" line away (2026-12-06 review).
+            halted = self.service._suspend() and not self._waitWhileSuspended(citem)
+            if halted or self.service._interrupt():
+                self.log("[%s] buildFiles, %s"%(citem['id'], 'stopped while paused' if halted else '_interrupt'))
+                self.pInterrupted = True
                 self.pDialog = DIALOG._updateProgress(self.pDialog, self.pCount, message='%s: %s'%(LANGUAGE(32144),LANGUAGE(32213)), header=self.pHeader)
                 return [], [{'file':path}]
             elif fileType == 'directory':

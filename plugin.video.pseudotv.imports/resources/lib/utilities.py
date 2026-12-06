@@ -18,6 +18,7 @@
 
 # -*- coding: utf-8 -*-
 from globals import *
+import checks_helpers # madteevee (imports fork, imports.76): Rebuild Library makes the library check due (_runLibrary)
 
 class Utilities(object):
     @staticmethod
@@ -216,7 +217,12 @@ class Utilities(object):
         # which reads the 'chkLibrary' EXT property as next-run-epoch and fires when
         # epoch >= nextrun. Clearing the property makes the next service tick treat
         # chkLibrary as overdue and queue it.
+        # madteevee (imports fork, imports.76): that is the 'On a timer' mode of Library_Check_Mode.
+        # In 'When the library changes' mode (the default) the library check is due now
+        # (checks_helpers.LIBRARY_DUE_KEY; Tasks._chkLibraryCheck queues the walk at its next pass,
+        # once no library scan is running). Both are written, so Rebuild Library works in either.
         PROPERTIES.clrEXTProperty('chkLibrary')
+        checks_helpers.mark_library_due(PROPERTIES, time.time())
         DIALOG.notificationDialog('%s %s'%(LANGUAGE(30199),LANGUAGE(30200)))
 
     @staticmethod

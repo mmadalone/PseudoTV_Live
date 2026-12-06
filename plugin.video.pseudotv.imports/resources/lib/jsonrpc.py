@@ -692,6 +692,14 @@ class JSONRPC(object):
         # them, so one brief error answer restarted the channel at episode 1.
         if errors.get('message'): return items, limits, errors
 
+        # madteevee (imports fork, imports.76): an empty answer (no items, a total of 0, no
+        # error) leaves the stored playlist position as it is, the same way. The lines below
+        # reset its limits to 0 and stored them, so one empty answer (a playlist Kodi briefly
+        # answered with nothing: its library busy, a share not mounted yet) restarted the
+        # channel at episode 1. An empty page of a list that has items (total > 0) still asks
+        # again from the start, and a full page still wraps to 0 at the end.
+        if not items and not limits.get('total',0): return items, limits, errors
+
         if (limits.get('end',0) >= limits.get('total',0) or limits.get('start',0) >= limits.get('total',0)):
             # restart page to 0, exceeding boundaries.
             self.log('[%s] requestList, resetting limits to 0'%(citem['id']))

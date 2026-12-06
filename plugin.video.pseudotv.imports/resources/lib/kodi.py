@@ -573,7 +573,11 @@ class Settings(object):
         
         
     def getCurrentSettings(self):
-        settings = ['User_Folder', 'Debug_Enable', 'TCP_PORT']
+        # madteevee (imports fork, imports.76): Guide_Check_Interval too. The service keeps this
+        # snapshot and, after a settings save, Tasks.chkSettingsChange compares only its keys, so a
+        # new guide check interval was never seen and the timer kept the old one's next run (up to
+        # 6 h); now the change clears the guide check's timer (2026-12-06 review).
+        settings = ['User_Folder', 'Debug_Enable', 'TCP_PORT', 'Guide_Check_Interval']
         return dict([(setting,self.getSetting(setting)) for setting in settings])
                
 

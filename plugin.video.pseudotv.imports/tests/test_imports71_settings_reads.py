@@ -135,12 +135,16 @@ def task():
 # === K. the stand-in follows Kodi 21.3 ===============================================================
 
 def test_the_settings_come_from_settings_xml():
-    """K8. Types and defaults are the add-on's own (Kodi's parser skips the commented-out ones)."""
+    """K8. Types and defaults are the add-on's own (Kodi's parser skips the commented-out ones).
+
+    imports.76 (a deliberate edit): 117 settings, two more integers: Guide_Check_Interval (default 1) and
+    Library_Check_Mode (default 0), the guide check and the library check (it was 115, integer 35)."""
     kinds = collections.Counter(kind for kind, _default in SETTING_TYPES.values())
-    assert len(SETTING_TYPES) == 115 and kinds == {'boolean': 43, 'integer': 35, 'string': 18, 'action': 13,
+    assert len(SETTING_TYPES) == 117 and kinds == {'boolean': 43, 'integer': 37, 'string': 18, 'action': 13,
                                                    'list[addon]': 5, 'path': 1}
     assert SETTING_TYPES['Enable_Executor'] == ('boolean', 'true') and SETTING_TYPES['RPC_Wait'] == ('integer', '300')
     assert SETTING_TYPES['Cache_MEM_Limit'] == ('integer', '5')
+    assert SETTING_TYPES['Guide_Check_Interval'] == ('integer', '1') and SETTING_TYPES['Library_Check_Mode'] == ('integer', '0')
     assert SETTING_TYPES['Disable_Cache'] == ('boolean', 'false')
     assert SETTING_TYPES['ZeroConf_Status'] == ('string', '[COLOR=red][B]Offline[/B][/COLOR]')
     assert 'Backup_Channels' not in SETTING_TYPES and 'Recover_Backup' not in SETTING_TYPES

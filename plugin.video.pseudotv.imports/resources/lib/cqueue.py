@@ -176,8 +176,19 @@ class CustomQueue(object):
                 if func == package[0].__name__: return True
             self.nodes.add(package[0].__name__)
         return False
-        
-             
+
+
+    def waiting(self) -> list:
+        """madteevee (imports fork, imports.76): the packages (func, args, kwargs) of the jobs
+        waiting in the priority queue, in no particular order; read-only, a snapshot. Tasks.chkChannels
+        reads it so the guide check queues no second build of a channel whose build already waits
+        (checks_helpers.queued_build_ids). The heap's entries are (priority, count, package) tuples
+        (_push). The queue has no lock: other threads push while this runs (the main loop's _que),
+        so it copies the heap in one list() call, which CPython makes without letting another thread
+        in, and reads only the copy. A job that is already running is no longer in the heap."""
+        return [entry[2] for entry in list(self.min_heap)]
+
+
     def _push(self, package: tuple, priority: int = 0, delay: int = 0, timer: int = 0):
         if   priority == -1: priority = len(self.min_heap) + 1 #lazy FIFO
         elif delay: #lazy timer

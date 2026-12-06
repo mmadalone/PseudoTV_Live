@@ -47,13 +47,21 @@ class XMLTVS(object):
     XMLTVDATA  = {}
     loadFailed = False   # imports.75: True when _load could not read the guide (see _markLoadFailed)
 
-    def __init__(self, file=XMLTVFLEPATH, writable=False, m3u=None):
+    def __init__(self, file=XMLTVFLEPATH, writable=False, m3u=None, load=True):
+        # madteevee (imports fork, imports.76): load=False gives an empty copy
+        # that reads nothing (_emptyGuide): the Channel Manager's preview build
+        # (its channel id is random, so an empty guide answers it the same) no
+        # longer needs the whole guide. Such a copy holds none of the file, and
+        # saving it would replace the guide with only what it added, so it can
+        # never be writable: refused before anything is made.
+        if not load and writable:
+            raise ValueError('XMLTVS: a copy that does not load the guide (load=False) must not be writable')
         if m3u is None: m3u = M3U(writable=writable)
         self.m3u       = m3u
         self.writable  = writable
         self.XMLTVFile = file
-        self.XMLTVDATA = self._load()
-        
+        self.XMLTVDATA = self._load() if load else self._emptyGuide()
+
 
     def __del__(self):
         # madteevee (imports fork, imports.12 / writer_lock): GC-path
@@ -76,14 +84,29 @@ class XMLTVS(object):
 
     def _load(self) -> dict:
         self.log('_load')
-        # madteevee (imports fork, imports.75): set by the three loaders below
-        # when the guide could not be read (see _markLoadFailed).
+        # madteevee (imports fork, imports.75): set by the loader below when
+        # the guide could not be read (see _markLoadFailed).
         self.loadFailed = False
-        channels, recordings = self.cleanSelf(self.loadChannels(),'id')
+        # madteevee (imports fork, imports.76): ONE read of the file per load
+        # (loadGuide; it was three, loadChannels, loadData and loadProgrammes,
+        # one whole parse each). The result is assigned to XMLTVDATA only by
+        # the caller, after this returns: cleanSelf's programmes step runs
+        # cleanStations, which removes from the playlist every station of the
+        # guide's channels that has no programme, and it finds no channel
+        # only while XMLTVDATA is still empty.
+        channels, programmes = self.loadGuide()
+        channels, recordings = self.cleanSelf(channels,'id')
         return {'data'       : self.loadData(),
                 'channels'   : channels,
                 'recordings' : recordings,
-                'programmes' : self.cleanSelf(self.loadProgrammes(),'channel')}
+                'programmes' : self.cleanSelf(programmes,'channel')}
+
+
+    def _emptyGuide(self) -> dict:
+        """madteevee (imports fork, imports.76): what an XMLTVS(load=False)
+        holds: a fresh header and no channel, recording or programme. Nothing
+        is read."""
+        return {'data': self.resetData(), 'channels': [], 'recordings': [], 'programmes': []}
 
 
     # madteevee (imports fork, imports.12 / writer_lock): public `_save`
@@ -194,10 +217,13 @@ class XMLTVS(object):
     
     
     def _error(self, name, file, e):
-        # Signature is (name, file, e) — all 3 callers (loadData/loadChannels/loadProgrammes)
-        # pass 3 positional args. Nightly upstream stripped the 'file' parameter, turning every
+        # Signature is (name, file, e) — the caller passes 3 positional args. Nightly upstream
+        # stripped the 'file' parameter, turning every
         # xmltv parse failure into a misleading TypeError that masked the real error and crashed
         # the service. Restored from the master-era fork.
+        # madteevee (imports fork, imports.76): one caller now, loadGuide (it replaced
+        # loadData/loadChannels/loadProgrammes), for an exception that escaped the read; a
+        # file that reads but doesn't parse is reported by xmltv.read_error instead.
         if not 'no element found: line 1, column 0' in str(e):
             try:
                 match = re.compile(r'line\ (.*?),\ column\ (.*)', re.IGNORECASE).search(str(e))
@@ -236,7 +262,9 @@ class XMLTVS(object):
         a failed copy, and the callers that load the guide to rewrite it skip
         (chkImports, Builder, the build filter, the sync's flush,
         renderCleanedFiles). A missing or empty file is not a failure: read_*
-        return the empty result for it."""
+        return the empty result for it.
+        imports.76: one caller, loadGuide (`name` is 'loadGuide'), whose single
+        read_guide decides for the whole copy; nothing of a failed read is kept."""
         if failed:
             self.loadFailed = True
             self.log('%s, %s could not be read; this copy is marked "load failed" (nothing is written over it)'
@@ -244,52 +272,40 @@ class XMLTVS(object):
 
 
     def loadData(self) -> dict:
+        """madteevee (imports fork, imports.76): the header (<tv> attributes)
+        of a copy is always made fresh (resetData), and the file is not opened.
+        It already was always fresh: xmltv.set_attrs never found an attribute,
+        so read_data answered {} and `read or data` gave resetData(). Now that
+        set_attrs reads them, returning the file's header would be a trap: the
+        writers that render a copy's header as loaded (chkImports, the import
+        sync's flush, cleanup_helpers' renderCleanedFiles; production never
+        saves with reset=False) would write back the date the file already
+        had, so the header's date would never move on again. This read was
+        also one of the three whole parses of each load."""
         self.log('loadData, file = %s'%self.XMLTVFile)
-        data = self.resetData()
+        return self.resetData()
+
+
+    def loadGuide(self) -> tuple:
+        """madteevee (imports fork, imports.76): (channels, programmes) of the
+        guide file, read ONCE (xmltv.read_guide: one streaming pass); it
+        replaced loadChannels and loadProgrammes, one whole parse each (with
+        loadData's, three per load). ([], []) on a failure, which marks the
+        copy "load failed" (_markLoadFailed): read_guide answered None (the file
+        doesn't read or parse), or an exception escaped the read while the file
+        exists. A missing or empty file is not a failure."""
+        self.log('loadGuide, file = %s'%self.XMLTVFile)
         fle = None
         try:
             fle  = FileAccess.open(self.XMLTVFile, 'r')
-            read = xmltv.read_data(fle)
-            self._markLoadFailed('loadData', read is None)   # imports.75
-            return (read or data)
+            read = xmltv.read_guide(fle)
+            self._markLoadFailed('loadGuide', read is None)   # imports.75
+            if read is None: return [], []
+            return read[1], read[2]
         except Exception as e:
-            self._error('loadData',self.XMLTVFile,e)
-            self._markLoadFailed('loadData', FileAccess.exists(self.XMLTVFile))   # imports.75
-            return data
-        finally:
-            if fle is not None and hasattr(fle, 'close'):
-                fle.close()
-
-
-    def loadChannels(self) -> list:
-        self.log('loadChannels, file = %s'%self.XMLTVFile)
-        fle = None
-        try:
-            fle  = FileAccess.open(self.XMLTVFile, 'r')
-            read = xmltv.read_channels(fle)
-            self._markLoadFailed('loadChannels', read is None)   # imports.75
-            return (read or [])
-        except Exception as e:
-            self._error('loadChannels',self.XMLTVFile,e)
-            self._markLoadFailed('loadChannels', FileAccess.exists(self.XMLTVFile))   # imports.75
-            return []
-        finally:
-            if fle is not None and hasattr(fle, 'close'):
-                fle.close()
-
-
-    def loadProgrammes(self) -> list:
-        self.log('loadProgrammes, file = %s'%self.XMLTVFile)
-        fle = None
-        try:
-            fle = FileAccess.open(self.XMLTVFile, 'r')
-            read = xmltv.read_programmes(fle)
-            self._markLoadFailed('loadProgrammes', read is None)   # imports.75
-            return (read or [])
-        except Exception as e:
-            self._error('loadProgrammes',self.XMLTVFile,e)
-            self._markLoadFailed('loadProgrammes', FileAccess.exists(self.XMLTVFile))   # imports.75
-            return []
+            self._error('loadGuide',self.XMLTVFile,e)
+            self._markLoadFailed('loadGuide', FileAccess.exists(self.XMLTVFile))   # imports.75
+            return [], []
         finally:
             if fle is not None and hasattr(fle, 'close'):
                 fle.close()

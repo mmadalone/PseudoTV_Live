@@ -32,6 +32,7 @@ import livesubs_helpers # madteevee (imports fork, imports.67): LiveTV subtitles
 import replayend_helpers # madteevee (imports fork, imports.70): LiveTV replays frozen at their end move on
 from logger import notice # madteevee (imports fork, imports.70): the replay-end watcher's lines that Kodi's log always gets
 import loopguard_helpers # madteevee (imports fork, imports.71): which failures of the service's loops reach Kodi's log
+import checks_helpers    # madteevee (imports fork, imports.76): a finished library scan or clean makes the library check due
 
 class Player(xbmc.Player):
     # imports.16: pendingItem / playingItem live as instance attrs (set in
@@ -1952,7 +1953,37 @@ class Monitor(xbmc.Monitor):
         if request is not None:
             request['source'] = 'guide' if request.get('path') else 'remote'
             self.player.requestRestart(request)
-            
+
+
+    def onScanFinished(self, library):
+        # madteevee (imports fork, imports.76): Kodi finished scanning its 'video' or 'music' library
+        # (also after a cancelled scan): the library check is due (_onLibraryChanged).
+        self._onLibraryChanged('scan', library)
+
+
+    def onCleanFinished(self, library):
+        # madteevee (imports fork, imports.76): Kodi finished cleaning its 'video' or 'music' library
+        # (also after a cancelled clean; a clean sends no scan events).
+        self._onLibraryChanged('clean', library)
+
+
+    def _onLibraryChanged(self, kind, library):
+        # madteevee (imports fork, imports.76): the library check ('When the library changes', the
+        # default of Library_Check_Mode) is due LIBRARY_SETTLE_S after a scan or clean of the video
+        # library, or of the music library while Skip_Music_Library is off; each event pushes it on,
+        # so a run of scans gives one walk after the last. Kodi runs this callback on the thread
+        # that made this Monitor (the service's main loop), inside its waitForAbort: it only writes
+        # the Window(10000) property, and Tasks._chkLibraryCheck queues the walk at chkQueTimer's
+        # next pass once it is due and no scan is running. Recorded in both modes; 'On a timer'
+        # ignores it. onNotification still ignores Kodi's announcements (OnUpdate comes per item
+        # during a scan and on every playcount or resume point saved).
+        try:
+            if checks_helpers.library_event_counts(library, SETTINGS.getSettingBool('Skip_Music_Library')):
+                due = checks_helpers.mark_library_due(PROPERTIES, time.time() + checks_helpers.LIBRARY_SETTLE_S)
+                self.log('_onLibraryChanged, %s of the %s library finished: the library check is due at %s'%(kind,library,due))
+        except Exception as e:
+            self.log('_onLibraryChanged, %s of the %s library: the library check was not marked due: %s'%(kind,library,e), xbmc.LOGWARNING)
+
 
     def onSettingsChanged(self):
         # madteevee (imports fork, imports.60): "Rollback watched" applies at once;
@@ -2106,9 +2137,10 @@ class Service(object):
         # keeps this interpreter's modules, whose data paths were fixed when they were imported
         # (variables.py, cache.py), and the timers it keeps in Window(10000) properties
         # (Tasks._chkEpochTimer): it would go on with the old folder, and the work a Kodi start runs at
-        # once, such as the library walk that ends by building channels, would wait for its next turn
-        # (Library_Walk_Interval). Before imports.71 the service restarted itself every 20-30 s, doing
-        # nothing, until Kodi was restarted. Now it stays paused, as the modules that check pendingRestart
+        # once, such as the guide check that tops up the channels' guides, would wait for its next turn
+        # (imports.76: Guide_Check_Interval; it was the library walk's, Library_Walk_Interval). Before
+        # imports.71 the service restarted itself every 20-30 s, doing nothing, until Kodi was
+        # restarted. Now it stays paused, as the modules that check pendingRestart
         # do (their _interrupt reads it; the imports thread still wakes, and its sync stops at its first
         # check), and says once what to do. The marker ends with Kodi (Window(10000)'s properties do), or
         # when a new interpreter imports this module (the class body).

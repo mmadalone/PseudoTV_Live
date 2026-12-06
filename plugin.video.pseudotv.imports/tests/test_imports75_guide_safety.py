@@ -277,7 +277,13 @@ def test_an_error_escaping_the_read_counts_only_for_an_existing_file(monkeypatch
 def test_each_loader_marks_the_copy_by_itself(monkeypatch, tmp_path, reader, how):
     """One read failing while the other two read the file fine (a moment's I/O error, say) still marks the copy:
     a copy that read the channels but not the programmes would otherwise be saved with every programme, and
-    the kept replay history, gone. Fails on imports.74 (no such state)."""
+    the kept replay history, gone. Fails on imports.74 (no such state).
+
+    imports.76 (a deliberate edit): a load reads the guide once, through xmltv.read_guide (XMLTVS.loadGuide); the
+    three readers named here are thin wrappers that no load calls any more, so there is no "other two" left to
+    read the file fine. Each case now checks both halves: that reader failing alone leaves the copy loaded and
+    unmarked (a load doesn't use it), and read_guide failing the same way marks the copy, with nothing of the guide
+    kept. The parametrization is kept, so imports.75's docs keep their test count."""
     path = tmp_path / 'pseudotv.xml'
     path.write_text(GOOD, encoding='utf-8')
     install_files(monkeypatch, xbmcvfs)
@@ -287,7 +293,10 @@ def test_each_loader_marks_the_copy_by_itself(monkeypatch, tmp_path, reader, how
         return None
     monkeypatch.setattr(xmltv_mod, reader, failing)
     guide, _log = _guide(monkeypatch, path)
-    assert guide.loadFailed is True
+    assert guide.loadFailed is False and [c['id'] for c in guide.XMLTVDATA['channels']] == [CUSTOM]
+    monkeypatch.setattr(xmltv_mod, 'read_guide', lambda fp=None: failing(fp))
+    guide, _log = _guide(monkeypatch, path)
+    assert guide.loadFailed is True and guide.XMLTVDATA['channels'] == [] and guide.XMLTVDATA['programmes'] == []
 
 
 def test_a_new_load_of_the_same_guide_copy_starts_unmarked(monkeypatch, tmp_path):

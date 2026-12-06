@@ -2568,6 +2568,24 @@ msgctxt "#30911"
 msgid "Restart Kodi to finish moving the data folder"
 msgstr ""
 
+# madteevee imports fork, imports.76: the guide check and the library check (settings.xml, Expert Options).
+
+msgctxt "#30912"
+msgid "Guide check (hours)"
+msgstr ""
+
+msgctxt "#30913"
+msgid "Library check"
+msgstr ""
+
+msgctxt "#30914"
+msgid "When the library changes"
+msgstr ""
+
+msgctxt "#30915"
+msgid "On a timer"
+msgstr ""
+
 msgctxt "#33900"
 msgid "When enabled, pseudotv's Min Days, Max Days and OSD Timer stop auto-syncing from Kodi's PVR settings every hour. Required to set Max Days higher than Kodi's epg.futuredaystodisplay. NOTE: After changing Max Days, restart Kodi for downstream caches to pick up the new value."
 msgstr ""
@@ -2577,7 +2595,7 @@ msgid "How long pseudotv keeps cached file streamdetails before re-querying Kodi
 msgstr ""
 
 msgctxt "#33902"
-msgid "How often pseudotv refreshes its cache of TV/movie/music library types. Channel building still responds to event triggers immediately. Default 12. Increase to reduce HDD activity for libraries that don't change often; decrease if you autotune frequently."
+msgid "How often the library check runs in 'On a timer' mode, in hours. Default 12."
 msgstr ""
 
 msgctxt "#33903"
@@ -2651,7 +2669,7 @@ msgid "Show library walk toast"
 msgstr ""
 
 msgctxt "#33923"
-msgid "Show a persistent progress indicator while the library walk runs (the autotune-types scan that triggers channel rebuilds). The walk takes 1-10 minutes after a Kodi restart; without this indicator the operator may think the system is frozen. Disable to keep the walk silent."
+msgid "Show a persistent progress indicator while the library walk runs (the autotune-types scan that triggers channel rebuilds). The walk takes 1-10 minutes; without this indicator the operator may think the system is frozen. Disable to keep the walk silent."
 msgstr ""
 
 msgctxt "#33924"
@@ -2809,4 +2827,14 @@ msgstr ""
 
 msgctxt "#33959"
 msgid "Both main M3U and per-import EPG"
+msgstr ""
+
+# madteevee imports fork, imports.76: help for the guide check and the library check.
+
+msgctxt "#33960"
+msgid "How often your own channels' guides are checked. A guide that is running short is topped up, and a top-up that found nothing is tried again. It also runs when Kodi starts. At most 6, so a failed top-up is tried again before the guide runs out."
+msgstr ""
+
+msgctxt "#33961"
+msgid "When the add-on refreshes its list of your library (the shows, genres, studios and playlists the Channel Manager offers for Autotune and Predefined channels). 'When the library changes': after Kodi finishes updating or cleaning the library, and when you choose Rebuild Library (choose it after making a new smart playlist). 'On a timer': when Kodi starts, then every few hours. Your channels' guides are kept filled by the guide check either way."
 msgstr ""

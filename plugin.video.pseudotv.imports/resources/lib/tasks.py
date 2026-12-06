@@ -33,6 +33,7 @@ from filter_helpers import RENDER_KEYS, _renderStateDrift
 import replay_helpers
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
 from kick_helpers   import KICK_LOCK, KICK_LOCK_TIMEOUT, set_kick # madteevee (imports fork, imports.69): the kick's read / check / clear under one lock
+import checks_helpers # madteevee (imports fork, imports.76): the guide check and the library check
 
 from context_create import _auto
 
@@ -466,6 +467,9 @@ class Tasks(object):
         self.service._que(self.chkBackup,1)
         # madteevee (imports fork, imports.75): chkCrash is gone with the crash marker it
         # read (JSONRPC.detectRPCCrash, removed: see JSONRPC.requestList).
+        # madteevee (imports fork, imports.76): the library check's start rule, before the first
+        # pass of chkQueTimer (whose guide check reads what it publishes)
+        self.service._que(self.chkLibraryStart,1)
         self.log('_initialize, _host...')
     
     
@@ -527,19 +531,88 @@ class Tasks(object):
 
         if not self.service.isClient:
             self._chkEpochTimer('chkFiles'    , self.chkFiles         , 600   , 1)#10MINS
-            # 'Library_Walk_Interval' (hours, default 12, range 1-72) controls how often
-            # the autotune library types are re-walked. Channel-build still fires immediately
-            # via _chkPropTimer('chkUpdate') on user actions, so this only paces background work.
-            self._chkEpochTimer('chkLibrary'  , self.chkLibrary       , max(1, SETTINGS.getSettingInt('Library_Walk_Interval') or 12) * 3600 , 2)
+            # madteevee (imports fork, imports.76): the library walk (chkLibrary) by Library_Check_Mode:
+            # on its timer, or when the library changed (_chkLibraryCheck).
+            self._chkLibraryCheck()
             # imports fork (madteevee): chkImports runs on its OWN daemon thread
             # (Tasks._startImportsThread) — NOT through this queue. The priority
             # queue can block on chkLibrary's synchronous _exe, which would
             # starve imports sync indefinitely on first-install.
-            
+
         #immediate run, bypass schedule
-        self._chkPropTimer('chkPVRRefresh'    , self.chkPVRRefresh    , 1) 
+        self._chkPropTimer('chkPVRRefresh'    , self.chkPVRRefresh    , 1)
         self._chkPropTimer('chkChanged'       , self.chkChanged       , 3)
-        
+        # madteevee (imports fork, imports.76): the guide check, host only: chkChannels at Kodi's
+        # start, then every Guide_Check_Interval hours (1-6, default 1; checks_helpers), so a
+        # top-up that built nothing is tried again within the hour. Before, the guides were topped
+        # up only at the end of the library walk (every 12 h on the box): on 2026-12-06 a top-up
+        # right after the reboot built nothing and one channel's guide ran out. Queued after the
+        # chkChanged line on purpose: both are priority 3 and run in the order queued, so a
+        # dashboard edit's build is queued first and the check then leaves that channel alone
+        # (chkChannels drops the channels whose build is waiting). Its job is the same
+        # self.chkChannels the library walk (chkLibrary) and chkFiles queue, so the queue keeps
+        # one of them (CustomQueue._exists).
+        if not self.service.isClient:
+            self._chkEpochTimer('chkGuides', self.chkChannels, checks_helpers.guide_check_seconds(SETTINGS.getSettingInt('Guide_Check_Interval')), 3)
+
+
+    def _chkLibraryCheck(self):
+        """madteevee (imports fork, imports.76): the library walk (chkLibrary), on every pass of
+        chkQueTimer (host only), by Library_Check_Mode.
+        'On a timer': exactly the timer before imports.76: at service start, then every
+        Library_Walk_Interval hours (default 12, range 1-72).
+        'When the library changes' (the default): only when the check is due
+        (checks_helpers.LIBRARY_DUE_KEY: a minute after Kodi finished a library scan or clean,
+        Rebuild Library, or the start rule of chkLibraryStart) and no library scan is running;
+        the walk then waits for the next pass. The library list only feeds the Channel
+        Manager's Autotune and Predefined choices and the first-run autotune; the channels'
+        guides are kept filled by the guide check (chkQueTimer's 'chkGuides') either way."""
+        if checks_helpers.library_on_timer(SETTINGS.getSettingInt('Library_Check_Mode')):
+            self._chkEpochTimer('chkLibrary'  , self.chkLibrary       , max(1, SETTINGS.getSettingInt('Library_Walk_Interval') or 12) * 3600 , 2)
+        elif checks_helpers.take_library_due(PROPERTIES, time.time(), self._libraryScanning):
+            self.log('_chkLibraryCheck, the library changed: queuing chkLibrary')
+            self.service._que(self.chkLibrary, 2)
+
+
+    def _libraryScanning(self) -> bool:
+        """madteevee (imports fork, imports.76): Kodi is scanning its video or music library
+        (BUILTIN.isScanning asks for both at once, so it can't tell a video scan alone)."""
+        return bool(BUILTIN.getInfoBool('IsScanningVideo') or BUILTIN.getInfoBool('IsScanningMusic'))
+
+
+    def chkLibraryStart(self):
+        """madteevee (imports fork, imports.76): the library check at service start, queued once by
+        _host before the first pass of chkQueTimer. Nothing in 'On a timer' mode (the timer walks at
+        once). 'When the library changes': no walk at start, as long as library.json holds the list:
+        - the has.<type> flags (the first-run autotune reads them) are published from library.json
+          (Library.publishLibrary), as a walk would have published them;
+        - the check is due now when library.json holds nothing (a new install, or a file that
+          could not be read), so the list is built once;
+        - due in a minute when a library scan is running (Kodi starts its own start-up scan before
+          the add-on's service, so its end may come before the service listens), or when Kodi
+          updates its library at start (videolibrary.updateonstartup; musiclibrary.updateonstartup
+          too while music isn't skipped)."""
+        if checks_helpers.library_on_timer(SETTINGS.getSettingInt('Library_Check_Mode')): return
+        skip_music = SETTINGS.getSettingBool('Skip_Music_Library')
+        types = checks_helpers.library_walk_types(AUTOTUNE_TYPES, skip_music)
+        try: listed = Library(service=self.service).publishLibrary(types)
+        except Exception as e:
+            self.log('chkLibraryStart, library.json could not be read (%s): it counts as empty' % (e,), xbmc.LOGWARNING)
+            listed = False
+        now = int(time.time())
+        if not listed:
+            why, due = 'library.json holds nothing', now
+        elif self._libraryScanning():
+            why, due = 'a library scan is running', now + checks_helpers.LIBRARY_SETTLE_S
+        elif any(self.jsonRPC.getSettingValue(key, default=False) is True for key in
+                 ['videolibrary.updateonstartup'] + ([] if skip_music else ['musiclibrary.updateonstartup'])):
+            why, due = 'Kodi updates its library at start', now + checks_helpers.LIBRARY_SETTLE_S
+        else:
+            self.log('chkLibraryStart, library.json is listed: no library check at start')
+            return
+        checks_helpers.mark_library_due(PROPERTIES, due)
+        self.log('chkLibraryStart, %s: the library check is due in %ss' % (why, due - now))
+
         
     #_chkEpochTimer trigger - Time = 0 == Run
     def _chkEpochTimer(self, key, func, runevery=900, priority=-1, nextrun=None, *args, **kwargs):
@@ -1217,11 +1290,40 @@ class Tasks(object):
         return needed
 
 
+    def buildChannels(self, channels, silent=None):
+        """madteevee (imports fork, imports.76): the batched top-up job that
+        chkChannels queues: one Builder build of `channels`, the Builder made
+        here, when the job runs. So the queue holds no Builder (no Resources,
+        rules or trailer cache) while the job waits, and two identical batches
+        (the same channel records) are one job: the queue drops a package
+        equal to one already waiting (CustomQueue._exists), and a bound method
+        of this Tasks compares equal, where a new Builder's never did. A
+        preview never comes this way (the Channel Manager calls
+        Builder.buildChannels itself)."""
+        return Builder(service=self.service).buildChannels(channels, False, silent)
+
+
     def chkChannels(self, channels=None, silent=None):
         if silent is None: silent = BUILTIN.isPlaying()
         if channels is None: channels = self.getChannels()
         if len(channels) > 0:
             self.log('chkChannels, channels = %s'%(len(channels)))
+            # madteevee (imports fork, imports.76): the duplicate guard, now that the guide check
+            # runs this every hour. First: no pass while a build runs (only a Channel Manager
+            # preview, in its own interpreter, can hold the flag while this job runs: the queue
+            # runs one job at a time); the next check looks again. Then the channels that
+            # already have a build waiting in the queue (a dashboard edit's, or an earlier
+            # top-up's) are left out, BEFORE the filter: its playlist check saves each playlist's
+            # new fingerprint as it reads it, so a second look would find the edit gone and the
+            # waiting build would not rebuild the channel.
+            if PROPERTIES.isRunning('Builder.buildChannels'):
+                self.log('chkChannels, a build is running: nothing queued; the next guide check looks again', xbmc.LOGINFO)
+                return
+            waiting = checks_helpers.queued_build_ids(self.service.priorityQUE.waiting())
+            if waiting:
+                channels = [citem for citem in channels if citem.get('id') not in waiting]
+                self.log('chkChannels, %s channels have a build waiting; %s left to check'%(len(waiting),len(channels)))
+                if not channels: return
             # madteevee: hoist the freshness check from Builder.buildChannels'
             # inner __needsUpdate so we don't even queue a job for fresh
             # channels. The per-channel guard still runs inside buildChannels
@@ -1230,14 +1332,28 @@ class Tasks(object):
             if not needed:
                 self.log('chkChannels, all %s channels fresh - skipping buildChannels'%(len(channels)))
                 return
-            if not PROPERTIES.hasChannels():
-                self.service._que(Builder(service=self.service).buildChannels,3,*(needed,False,silent))
-            else:
-                [self.service._que(Builder(service=self.service).buildChannels,3,*([channel],False,silent)) for channel in needed]
+            # madteevee (imports fork, imports.76): ONE job for every due channel
+            # (Tasks.buildChannels), whether or not the add-on has channels yet.
+            # With channels it queued one Builder job per channel: each loaded
+            # the guide and the playlist, saved both and ran the import sync, so
+            # a top-up of the box's 13 channels read the 44 MB guide 81 times,
+            # wrote it 26 times and briefly held about 520 MB. The batch loads
+            # once, saves each channel's guide as soon as it is built, and syncs
+            # the imports once. Dashboard edits (chkChanged) stay one job per
+            # channel, so each one reaches the TV without waiting for the others.
+            self.service._que(self.buildChannels,3,*(needed,silent))
             if SETTINGS.getSettingBool('Build_Filler_Folders'): self.service._que(self.chkFillers,4,*(needed,silent))
         else:
             self.log('chkChannels, No Channels Configured!')
             if not SETTINGS.hasAutotuned():
+                # madteevee (imports fork, imports.76): the first-run autotune waits while the library
+                # check is due in the default mode ('When the library changes': a new install's empty
+                # library.json while Kodi scans at start). With no library list _auto() answers "nothing
+                # to offer", which is kept for Max_Days; the walk's own chkChannels makes the offer.
+                if (not checks_helpers.library_on_timer(SETTINGS.getSettingInt('Library_Check_Mode'))
+                        and checks_helpers.library_due_at(PROPERTIES) is not None):
+                    self.log('chkChannels, the library check is due: the first-run autotune waits for its walk')
+                    return
                 if SETTINGS.setAutotuned(_auto()):
                     if self.service._sleep(5):
                         self.service._que(self.chkChannels,3)
@@ -1330,6 +1446,12 @@ class Tasks(object):
                 action = actions.get(setting)
                 self.log('chkSettingsChange, detected change in %s: %s => %s\naction = %s'%(setting,value,nSettings.get(setting),action))
                 self.service._que(action.get('func'),1,*action.get('args',()),**action.get('kwargs',{}))
+            # madteevee (imports fork, imports.76): a new guide check interval applies at once (the id is
+            # in kodi.Settings.getCurrentSettings' snapshot). Its timer ('chkGuides', the next run's epoch
+            # in a Window(10000) property) is cleared: the check runs at the next pass, then every interval.
+            elif setting == 'Guide_Check_Interval' and nSettings.get(setting) != value:
+                self.log('chkSettingsChange, detected change in %s: %s => %s; the guide check runs now'%(setting,value,nSettings.get(setting)))
+                PROPERTIES.clrEXTProperty('chkGuides')
         return nSettings
 
 

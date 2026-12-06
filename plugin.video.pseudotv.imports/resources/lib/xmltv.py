@@ -36,10 +36,12 @@ with this software; if not, see <http://www.gnu.org/licenses/>.
 """
 # https://github.com/kodi-pvr/pvr.iptvsimple#supported-m3u-and-xmltv-elements
 
+import codecs              # madteevee (imports fork, imports.76): the strict incremental UTF-8 decoder of _readGuide
 import threading
 import loopguard_helpers   # madteevee (imports fork, imports.75): describe + the once-per-cause memory
 
 from globals               import *
+from xml.etree.ElementTree import XMLPullParser   # imports.76: _readGuide's streaming parser
 
 # The Python-XMLTV version
 VERSION = "1.4.4_PSEUDOTV"
@@ -67,12 +69,21 @@ def _xml_text(value):
 
 # madteevee (imports fork, imports.75): the distinct guide read errors this
 # session has written at ERROR (read_error): each cause once, repeats at DEBUG.
-# One load parses the file three times (read_data, read_channels,
-# read_programmes) and the guide is loaded several times a pass, so an
-# unreadable file would otherwise repeat the same line many times a minute.
+# The guide is loaded several times a pass (imports.76: each load reads the
+# file once, read_guide; it read it three times), so an unreadable file would
+# otherwise repeat the same line many times a minute.
 # The lock: loads run on several threads.
 _READ_ERRORS      = loopguard_helpers.Failures()
 _READ_ERRORS_LOCK = threading.Lock()
+
+# madteevee (imports fork, imports.76): the guide is read in pieces of this many
+# bytes (_guide_chunks). Kodi's File.readBytes(n) reads at most n bytes (0, or
+# more than the file holds, means the rest of the file: never asked for here).
+GUIDE_READ_CHUNK = 64 * 1024
+
+# madteevee (imports fork, imports.76): the <tv> attributes read_data / read_guide
+# return (the tuple was inline in read_data).
+HEADER_ATTRS = ('date', 'source-info-url', 'source-info-name', 'source-data-url', 'generator-info-name', 'generator-info-url')
 
 # The date format used in XMLTV (the %Z will go away in 0.6)
 locale           = DEFAULT_ENCODING  #'utf-8'
@@ -84,10 +95,19 @@ def set_attrs(d, elem, attrs):
     set_attrs(d, elem, attrs) -> None
 
     Add any attributes in 'attrs' found in 'elem' to 'd'
+
+    madteevee (imports fork, imports.76): looked up in elem.attrib. `attr in
+    elem` asked whether the element has a CHILD element equal to the name,
+    which never holds, so no attribute was ever copied: the guide header, the
+    rating and star-rating systems (an ACB rating), the subtitle type
+    (teletext), previously-shown and the programme's pdc-start / vps-start /
+    showview / videoplus / clumpidx were dropped at every load, and the next
+    save wrote the guide without them. An empty value is copied too: it is in
+    the file, and the Writer writes it back as it was.
     """
     for attr in attrs:
-        if attr in elem:
-            d[attr] = elem.get(attr)
+        if attr in elem.attrib:
+            d[attr] = elem.attrib[attr]
 
 def set_boolean(d, name, elem):
     """
@@ -286,26 +306,109 @@ def escape_xml_string(text):
 def read_error(msg, fp, e):
     """madteevee (imports fork, imports.75): a guide that can't be read or
     parsed is written at ERROR, the first time each cause (its class and text)
-    comes this session; repeats go to DEBUG (the three parses of one load give
-    one line). It was a DEBUG line, so with debug logging off the guide could
+    comes this session; repeats go to DEBUG (the guide's many loads give one
+    line). It was a DEBUG line, so with debug logging off the guide could
     be treated as empty and saved over with no trace. The old attempt to show
     the bad line re-read `fp`, which the failed parse had already read to its
-    end, so it never showed anything: dropped. `fp` stays in the signature."""
+    end, so it never showed anything: dropped. `fp` stays in the signature.
+    imports.76: `msg` names the reader (read_guide for every XMLTVS load)."""
     with _READ_ERRORS_LOCK:
         first = _READ_ERRORS.first(loopguard_helpers.describe(e))
     log('%s, the guide could not be read: %s' % (msg, loopguard_helpers.describe(e)),
         xbmc.LOGERROR if first else xbmc.LOGDEBUG)
 
-def _parse_root(fp):
-    """imports.75: the root element of the guide in `fp` (a file object, read
-    whole, or a path for ETparse), or None when the file is empty (a missing
-    file reads as empty through Kodi's VFS). A read or parse error raises. The
-    text is a local here, so it is freed as soon as the tree is built."""
-    if hasattr(fp, 'read'):
-        text = fp.read()
-        if not text: return None
-        return fromstring(text, parser=XMLParser(encoding=locale))
-    return ETparse(fp, parser=XMLParser(encoding=locale)).getroot()
+def _channel_item(elem):
+    """madteevee (imports fork, imports.76): one <channel> as read_channels has
+    always given it (moved out of read_channels for the streaming reader):
+    elem_to_channel, its icon list replaced by the first <icon>'s src; a
+    channel without an <icon> gets [] and the ERROR line it always had."""
+    channel = elem_to_channel(elem)
+    try: channel['icon'] = [{'src': elem.findall('icon')[0].get('src')}]
+    except IndexError:
+        log("Icon element missing or malformed", xbmc.LOGERROR)
+        channel['icon'] = []
+    return channel
+
+def _guide_chunks(fp):
+    """madteevee (imports fork, imports.76): the bytes of the guide in `fp`, in
+    pieces of at most GUIDE_READ_CHUNK, until a piece comes back empty (the end
+    of the file; a file Kodi could not open reads as empty). readBytes where
+    the object has it (Kodi's xbmcvfs.File, through fileaccess.VFSFile: raw
+    bytes, nothing decoded yet), read otherwise (an io.BytesIO). Never a size
+    of 0: Kodi's readBytes(0) reads the whole file in one piece."""
+    reader = fp.readBytes if hasattr(fp, 'readBytes') else fp.read
+    while True:
+        chunk = reader(GUIDE_READ_CHUNK)
+        if not chunk: return
+        yield chunk
+
+def _readGuide(fp, name):
+    """madteevee (imports fork, imports.76): the guide in file object `fp` read
+    in ONE streaming pass: (the <tv> attributes, the channels, the programmes),
+    as read_data, read_channels and read_programmes give them; ({}, [], []) for
+    an empty file (a missing one reads as empty through Kodi's VFS); None when
+    the file can't be read or parsed, with read_error's line under `name`. A
+    failure never gives part of the guide: what was read before it is dropped.
+
+    Each load read the whole file three times (one parse per read_*), each a
+    whole decoded text plus a whole tree at once: about 338 MB at the peak for
+    the box's 44 MB guide. Now the bytes come in GUIDE_READ_CHUNK pieces, are
+    decoded strictly (incrementally: a letter split across two pieces is joined
+    first; bytes that are not UTF-8, or a letter cut off at the end of the
+    file, raise, as Kodi's strict File.read refused them before), and are fed
+    to a pull parser as text (so the parser reads them as UTF-8, as
+    fromstring(text) did); each channel or programme is converted when its end
+    tag has been read and then removed from the tree, so the tree never holds
+    more than the element being read. A document cut short raises at close().
+    Never a plain open(): the add-on's paths include smb and nfs user folders,
+    which only Kodi's VFS reads."""
+    if not fp: return None
+    data, channels, programmes = {}, [], []
+    stack = []   # the open elements, the root first
+
+    def _take(parser):
+        # read_events raises a parse error that feed() queued.
+        for event, elem in parser.read_events():
+            if event == 'start':
+                if not stack: set_attrs(data, elem, HEADER_ATTRS)
+                stack.append(elem)
+                continue
+            stack.pop()
+            if len(stack) == 1:   # a direct child of the root is complete: converted, then let go
+                if   elem.tag == 'programme': programmes.append(elem_to_programme(elem))
+                elif elem.tag == 'channel':   channels.append(_channel_item(elem))
+                stack[0].remove(elem)
+
+    try:
+        decoder = codecs.getincrementaldecoder(locale)('strict')
+        parser  = XMLPullParser(events=('start', 'end'))
+        empty   = True
+        for chunk in _guide_chunks(fp):
+            empty = False
+            text  = decoder.decode(chunk)   # bytes only: a text-mode file's str raises TypeError (unreadable)
+            if text: parser.feed(text)
+            _take(parser)
+        if empty: return {}, [], []
+        text = decoder.decode(b'', final=True)   # a letter cut off at the end raises here
+        if text: parser.feed(text)
+        parser.close()                           # a document cut short raises here
+        _take(parser)
+        return data, channels, programmes
+    except Exception as e:
+        read_error(name, fp, e)
+        return None
+
+def read_guide(fp=None):
+    """
+    read_guide(fp=None) -> (dict, list, list)
+
+    madteevee (imports fork, imports.76): the <tv> attributes, the channel
+    dictionaries and the programme dictionaries of the guide in file object
+    'fp', read in one pass (_readGuide). ({}, [], []) for an empty file; None
+    when it can't be read or parsed (the ERROR line names read_guide).
+    XMLTVS.loadGuide's one read of a load.
+    """
+    return _readGuide(fp, 'read_guide')
 
 def read_data(fp=None, tree=None):
     """
@@ -317,18 +420,14 @@ def read_data(fp=None, tree=None):
     madteevee (imports fork, imports.75): an empty file (a missing one reads
     as empty through Kodi's VFS) gives {}; a file that can't be read or
     parsed gives None (it gave {}, the same answer as an empty file, so a
-    broken guide was taken for an empty one). Only XMLTVS loads call this.
+    broken guide was taken for an empty one).
+    imports.76: one streaming pass over the whole guide (_readGuide); `tree`
+    is not used (no caller passes one). XMLTVS no longer calls this: its
+    loads read the guide once with read_guide, and its header is always made
+    fresh (XMLTVS.loadData).
     """
-    if fp:
-        try:
-            d = {}
-            tree = _parse_root(fp)
-            if tree is None: return {}
-            set_attrs(d, tree, ('date', 'source-info-url', 'source-info-name', 'source-data-url', 'generator-info-name', 'generator-info-url'))
-            return d
-        except Exception as e:
-            read_error('read_data', fp, e)
-            return None
+    read = _readGuide(fp, 'read_data')
+    return None if read is None else read[0]
 
 def read_channels(fp=None, tree=None):
     """
@@ -338,24 +437,10 @@ def read_channels(fp=None, tree=None):
     ElementTree 'tree'
 
     imports.75: [] for an empty file; None when it can't be read or parsed
-    (see read_data).
+    (see read_data). imports.76: a thin wrapper of _readGuide.
     """
-    if fp:
-        try:
-            channels = []
-            tree = _parse_root(fp)
-            if tree is None: return []
-            for elem in tree.findall('channel'):
-                channel = elem_to_channel(elem) 
-                try: channel['icon'] = [{'src': elem.findall('icon')[0].get('src')}]
-                except IndexError:
-                    log("Icon element missing or malformed", xbmc.LOGERROR)
-                    channel['icon'] = []
-                channels.append(channel)
-            return channels
-        except Exception as e:
-            read_error('read_channels', fp, e)
-            return None
+    read = _readGuide(fp, 'read_channels')
+    return None if read is None else read[1]
 
 def read_programmes(fp=None, tree=None):
     """
@@ -365,16 +450,10 @@ def read_programmes(fp=None, tree=None):
     ElementTree 'tree'
 
     imports.75: [] for an empty file; None when it can't be read or parsed
-    (see read_data).
+    (see read_data). imports.76: a thin wrapper of _readGuide.
     """
-    if fp:
-        try:
-            tree = _parse_root(fp)
-            if tree is None: return []
-            return [elem_to_programme(elem) for elem in tree.findall('programme')]
-        except Exception as e:
-            read_error('read_programmes', fp, e)
-            return None
+    read = _readGuide(fp, 'read_programmes')
+    return None if read is None else read[2]
             
 def parseExternalSource(source, channel_id_filter=None, log_callback=None, strict=False):
     """
@@ -619,9 +698,12 @@ class Writer:
         # document only once it is complete (end of this method). It used to
         # be created with SubElement(self.root, ...), so a programme that
         # failed half-way (no title, a bad icon...) left a half-written
-        # element in the guide. `prog` keeps the element itself: `p` is
-        # re-bound inside the audio block below (pre-existing behaviour,
-        # kept so valid data renders byte-identical).
+        # element in the guide. `prog` keeps the element itself.
+        # madteevee (imports fork, imports.76): `p` is no longer re-bound in
+        # the audio block below (F7): its <present> has a name of its own, so
+        # previously-shown, premiere, new, subtitles, rating, star-rating and
+        # review stay children of <programme>. Data without an audio <present>
+        # (the box's guide holds none) renders byte-identical.
         prog = Element('programme')
         p = prog
 
@@ -716,11 +798,13 @@ class Writer:
                 s = SubElement(a, 'stereo')
                 self.settext(s, programme['audio']['stereo'], with_lang=False)
             if 'present' in programme['audio']:
-                p = SubElement(a, 'present')
+                # imports.76 (F7): its own name; it was `p`, and every element
+                # after this block went inside <present>.
+                pres = SubElement(a, 'present')
                 if programme['audio']['present']:
-                    self.settext(p, 'yes', with_lang=False)
+                    self.settext(pres, 'yes', with_lang=False)
                 else:
-                    self.settext(p, 'no', with_lang=False)
+                    self.settext(pres, 'no', with_lang=False)
 
         # Previously shown
         if 'previously-shown' in programme:
