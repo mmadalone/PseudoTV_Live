@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.76" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.77" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -73,7 +73,10 @@
         <source>https://github.com/PseudoTV/PseudoTV_Live</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
         <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-        <news>v0.8.0+imports.76
+        <news>v0.8.0+imports.77
+- Changed: the hourly check of your own channels' guides uses far less memory: it no longer loads the whole TV guide.
+- Note: nothing changes on the TV, and there is no new setting.
+v0.8.0+imports.76
 - Changed: Kodi keeps less memory: the TV guide is read once, in a light way, and no idle copy of it is kept.
 - Changed: your own channels' guides are checked every hour (a setting), and a top-up that failed is tried again.
 - Changed: the library check runs when your library changes (a setting), no longer every 12 hours.
