@@ -41,6 +41,49 @@ def _programmeSortKey(program):
     return (program.get('channel') or '', program.get('start') or '')
 
 
+def _guideIdRules(slug, channels_known, import_slugs, live_channel_ids):
+    """madteevee (imports fork, imports.77): cleanSelf's checks of an id (its
+    inner _owned, _id_ok_channel and _id_ok_recording, moved out unchanged)
+    as (channel_ok, recording_ok): channel_ok(id) is True for a channel
+    cleanSelf keeps (its programmes then go through cleanProgrammes' rules),
+    recording_ok(id) for a recording (its programmes are kept as they are).
+    The inputs are XMLTVS._channelList's. Module-level so that
+    XMLTVS.scanStopTimes, the hourly guide check, takes exactly the
+    programmes a load keeps: a load drops every other programme before any
+    rule looks at it, so one odd leftover programme of a channel that was
+    switched off or deleted can't fail the check where a load would not."""
+    def _owned(s):
+        # imports.59 (S2): with the channel list unknown the import ids
+        # are unknown too, so any namespaced id ('<id>@<import id>') counts
+        # as ours for this load (pseudotv.xml is only written by us).
+        if not channels_known and isinstance(s, str) and 0 < s.rfind('@') < len(s) - 1:
+            return True
+        return isOwnedID(s, slug, import_slugs)
+    def _id_ok_channel(s):
+        if not _owned(s): return False
+        if slug and s.endswith(slug):
+            # PseudoTV-suffixed: must be 32-char hash AND in channels.json.
+            if len(s.replace(slug, '')) != 32: return False
+            if live_channel_ids is not None and s not in live_channel_ids:
+                return False
+            return True
+        # Import-suffixed entries: ALSO cross-reference channels.json.
+        # Deleting an import purges its records from channels.json
+        # (imports.69: Channels.saveImportRequest, in the same write);
+        # this check ensures the XML side honors the same purge.
+        if live_channel_ids is not None and s not in live_channel_ids:
+            return False
+        return True  # import suffix already validated by isOwnedID
+    def _id_ok_recording(s):
+        # Recordings are PseudoTV-only (16-char hash + @PseudoTV_Live).
+        # NOT cross-referenced against channels.json — recordings live
+        # only in M3U/XML files (managed via context_record.py add/
+        # remove), they're not tracked in channels.json.
+        if not isOwnedID(s, slug, set()): return False
+        return len(s.replace(slug, '')) == 16
+    return _id_ok_channel, _id_ok_recording
+
+
 #todo check for empty recordings/channel meta and trigger refresh/rebuild empty xmltv via Kodi json rpc?
 
 class XMLTVS(object):
@@ -264,7 +307,9 @@ class XMLTVS(object):
         renderCleanedFiles). A missing or empty file is not a failure: read_*
         return the empty result for it.
         imports.76: one caller, loadGuide (`name` is 'loadGuide'), whose single
-        read_guide decides for the whole copy; nothing of a failed read is kept."""
+        read_guide decides for the whole copy; nothing of a failed read is kept.
+        imports.77: and scanStopTimes (`name` 'scanStopTimes'; xmltv.scan_guide),
+        the build filter's light read."""
         if failed:
             self.loadFailed = True
             self.log('%s, %s could not be read; this copy is marked "load failed" (nothing is written over it)'
@@ -321,10 +366,82 @@ class XMLTVS(object):
         # programme is skipped instead of forcing the fallback. A channel without a
         # parseable programme, or whose guide starts after the fallback, (re)starts
         # from the fallback. Yields (channel id, int epoch), never None or text.
+        # madteevee (imports fork, imports.77): the answer per channel is _stopTimesFrom,
+        # shared with scanStopTimes (the hourly guide check), so the two can't drift apart.
         if not channels:   channels   = self.getChannels()
         if not programmes: programmes = self.getProgrammes()
-        if fallback_epoch is None: fallback_epoch = clock_helpers.local_floor(clock_helpers.now(), 60)
         bounds = replay_helpers.guide_bounds(programmes, [channel.get('id') for channel in channels])
+        yield from self._stopTimesFrom(channels, bounds, fallback_epoch)
+
+
+    def scanStopTimes(self, channels, fallback_epoch=None):
+        """madteevee (imports fork, imports.77): what loadStopTimes yields after
+        a full load of the guide ((channel id, int epoch) for each of
+        `channels`, the same fallback rules), read from the file in one light
+        streaming pass (xmltv.scan_guide) that keeps no programme: each one a
+        load keeps is checked with its rules (_programmeKept: the Min_Days age
+        cut, the holiday rule of our Custom programmes, the replay window of the
+        link-replay channels, an unparseable stop kept; none while the channel
+        list can't be read, as cleanSelf) and only its channel's first start and
+        last stop are kept (replay_helpers.add_guide_bounds). The
+        build filter (Tasks._filterChannelsNeedingBuild: the hourly guide check
+        and every other chkChannels) loaded the whole guide, about 92 MB of
+        Python data for the box's 44 MB guide, to learn just that.
+        Meant for an XMLTVS(writable=False, m3u=..., load=False) copy (it holds
+        none of the file). The scan runs when the first pair is asked for; on a
+        failure (the file doesn't read or parse, or an exception escaped the
+        read while the file exists) the copy is marked "load failed" and nothing
+        is yielded: the caller checks loadFailed after reading the answer. A
+        missing or empty file is not a failure: every channel gets the fallback.
+        Only the programmes a load keeps are looked at, with cleanSelf's own id
+        checks (_guideIdRules): those of a channel it keeps (ours, of the right
+        form and, while channels.json can be read, switched on in it), then
+        checked with the rules, and those of a recording, as they are. A load
+        drops every other programme (a switched-off or deleted channel's) before
+        any rule looks at it, so the scan never reads them: such a channel gets
+        the fallback, as after a load, and an odd leftover programme of it can't
+        fail the scan where a load would not."""
+        self.log('scanStopTimes, file = %s'%self.XMLTVFile)
+        self.loadFailed = False
+        # The same inputs cleanSelf / cleanProgrammes would use for this load.
+        channels_known, import_slugs, live_ids, keep_days = self._channelList('channel')
+        channel_ok, recording_ok = _guideIdRules('@%s' % (PSEUDOTV_SLUG), channels_known, import_slugs, live_ids)
+        asked     = set(cid for cid in (channel.get('id') for channel in channels) if isinstance(cid, str))
+        checked   = set(cid for cid in asked if channel_ok(cid))           # cleanSelf's channels: the rules apply
+        wanted    = checked.union(cid for cid in asked if recording_ok(cid))   # and its recordings: kept as they are
+        now_epoch = clock_helpers.now()
+        cutoff    = now_epoch - MIN_GUIDEDAYS * 86400
+        holiday   = Seasonal().getHoliday()
+        bounds    = {}
+
+        def _add(program):
+            if (channels_known and program.get('channel') in checked
+                    and not self._programmeKept(program, now_epoch, cutoff, holiday, keep_days)): return
+            replay_helpers.add_guide_bounds(bounds, program, wanted)
+
+        fle = None
+        try:
+            fle  = FileAccess.open(self.XMLTVFile, 'r')
+            read = xmltv.scan_guide(fle, wanted, _add)
+            self._markLoadFailed('scanStopTimes', read is None)
+        except Exception as e:
+            self._error('scanStopTimes',self.XMLTVFile,e)
+            self._markLoadFailed('scanStopTimes', FileAccess.exists(self.XMLTVFile))
+        finally:
+            if fle is not None and hasattr(fle, 'close'):
+                fle.close()
+        if self.loadFailed: return
+        yield from self._stopTimesFrom(channels, bounds, fallback_epoch)
+
+
+    def _stopTimesFrom(self, channels, bounds, fallback_epoch=None):
+        """madteevee (imports fork, imports.77): loadStopTimes' answer per
+        channel (moved out unchanged; scanStopTimes gives the same): from
+        `bounds` ({channel id: (first start, last stop)}), (channel id, last
+        stop), or the fallback (the local hour floor of the real clock unless
+        given) for a channel without a parseable programme or whose guide
+        starts after the fallback (with its WARNING line)."""
+        if fallback_epoch is None: fallback_epoch = clock_helpers.local_floor(clock_helpers.now(), 60)
         for channel in channels:
             first, last = bounds.get(channel.get('id'), (None, None))
             self.log(' [%s] loadStopTimes first-start = %s, last-stop = %s, fallback = %s'%(channel.get('id'),first,last,fallback_epoch))
@@ -393,16 +510,49 @@ class XMLTVS(object):
         # predicate intentionally rejects import suffixes.
         #
         # imports.59 (S2): `channels_known` is False when the channel list
-        # can't be read -- the lookup raises, or channels.json comes back
-        # with no channels and no imports at all (FileAccess.getJSON returns
-        # {} on any read error). Every writer loads pseudotv.xml through
-        # here, so rejecting every import entry on such a read (unknown
-        # import ids) lost them -- kept replay history included -- at the
-        # next save. Custom entries already failed open. Now that load keeps
-        # every entry of ours as loaded: no cross-reference, no age trim.
+        # can't be read (see _channelList). Every writer loads pseudotv.xml
+        # through here, so rejecting every import entry on such a read
+        # (unknown import ids) lost them -- kept replay history included -- at
+        # the next save. Custom entries already failed open. Now that load
+        # keeps every entry of ours as loaded: no cross-reference, no age trim.
         # `keep_days` ({channel id: days}) are the replay-history windows of
         # the live link-replay channels (replay_helpers.link_replay_days),
         # used by cleanProgrammes' age trim.
+        # madteevee (imports fork, imports.77): the read of channels.json is
+        # _channelList and the id checks are _guideIdRules (both moved out
+        # unchanged, their lines included), so the guide scan (scanStopTimes)
+        # takes the same programmes with the same rules.
+        channels_known, import_slugs, live_channel_ids, keep_days = self._channelList(key)
+        _id_ok_channel, _id_ok_recording = _guideIdRules(slug, channels_known, import_slugs, live_channel_ids)
+        channels   = list([item for item in items if _id_ok_channel(item.get(key, ''))])
+        recordings = list([item for item in items if _id_ok_recording(item.get(key, ''))])
+        if key == 'id': #stations
+            self.log('cleanSelf, slug = %s, import_slugs = %s, key = %s: returning channels = %s, recordings = %s'%(slug,sorted(import_slugs),key,len(channels),len(recordings)))
+            return self.sortChannels(Globals._setDictLST(channels)), self.sortChannels(Globals._setDictLST(recordings))
+        elif key == 'channel': #programmes
+            # imports.59: no age trim while the channel list is unknown (S2);
+            # otherwise the trim keeps linked history in its replay window (S10.4).
+            if channels_known: kept = self.cleanProgrammes(channels, keep_days=keep_days)
+            else:              kept = channels
+            programmes = self.cleanStations(kept) +  self.cleanRecordings(recordings)
+            self.log('cleanSelf, slug = %s, import_slugs = %s, key = %s: returning programmes = %s'%(slug,sorted(import_slugs),key,len(programmes)))
+            return self.sortProgrammes(programmes)
+        
+        
+    def _channelList(self, key: str):
+        """madteevee (imports fork, imports.77): cleanSelf's read of the
+        channel list, moved out unchanged (its lines still name cleanSelf) so
+        that scanStopTimes applies the same rules: (channels_known,
+        import_slugs, live_channel_ids, keep_days).
+        - channels_known: False when the channel list can't be read -- the
+          lookup raises, or channels.json comes back with no channels and no
+          imports at all (FileAccess.getJSON returns {} on any read error);
+          then live_channel_ids is None and keep_days {} (imports.59, S2: keep
+          every entry of ours as loaded, no cross-reference, no age trim).
+        - import_slugs: {'@<import id>'} of the imports in channels.json.
+        - live_channel_ids: the ids of the switched-on channel records.
+        - keep_days: {channel id: days} of the live link-replay channels
+          (replay_helpers.link_replay_days), read for key 'channel' only."""
         channels_known = True
         keep_days = {}
         try:
@@ -449,50 +599,9 @@ class XMLTVS(object):
             keep_days = {}
             self.log('cleanSelf, key = %s: channel list unavailable -- keeping every entry as loaded '
                      '(no cross-reference, no age trim)' % (key,), xbmc.LOGERROR)
-        def _owned(s):
-            # imports.59 (S2): with the channel list unknown the import ids
-            # are unknown too, so any namespaced id ('<id>@<import id>') counts
-            # as ours for this load (pseudotv.xml is only written by us).
-            if not channels_known and isinstance(s, str) and 0 < s.rfind('@') < len(s) - 1:
-                return True
-            return isOwnedID(s, slug, import_slugs)
-        def _id_ok_channel(s):
-            if not _owned(s): return False
-            if slug and s.endswith(slug):
-                # PseudoTV-suffixed: must be 32-char hash AND in channels.json.
-                if len(s.replace(slug, '')) != 32: return False
-                if live_channel_ids is not None and s not in live_channel_ids:
-                    return False
-                return True
-            # Import-suffixed entries: ALSO cross-reference channels.json.
-            # Deleting an import purges its records from channels.json
-            # (imports.69: Channels.saveImportRequest, in the same write);
-            # this check ensures the XML side honors the same purge.
-            if live_channel_ids is not None and s not in live_channel_ids:
-                return False
-            return True  # import suffix already validated by isOwnedID
-        def _id_ok_recording(s):
-            # Recordings are PseudoTV-only (16-char hash + @PseudoTV_Live).
-            # NOT cross-referenced against channels.json — recordings live
-            # only in M3U/XML files (managed via context_record.py add/
-            # remove), they're not tracked in channels.json.
-            if not isOwnedID(s, slug, set()): return False
-            return len(s.replace(slug, '')) == 16
-        channels   = list([item for item in items if _id_ok_channel(item.get(key, ''))])
-        recordings = list([item for item in items if _id_ok_recording(item.get(key, ''))])
-        if key == 'id': #stations
-            self.log('cleanSelf, slug = %s, import_slugs = %s, key = %s: returning channels = %s, recordings = %s'%(slug,sorted(import_slugs),key,len(channels),len(recordings)))
-            return self.sortChannels(Globals._setDictLST(channels)), self.sortChannels(Globals._setDictLST(recordings))
-        elif key == 'channel': #programmes
-            # imports.59: no age trim while the channel list is unknown (S2);
-            # otherwise the trim keeps linked history in its replay window (S10.4).
-            if channels_known: kept = self.cleanProgrammes(channels, keep_days=keep_days)
-            else:              kept = channels
-            programmes = self.cleanStations(kept) +  self.cleanRecordings(recordings)
-            self.log('cleanSelf, slug = %s, import_slugs = %s, key = %s: returning programmes = %s'%(slug,sorted(import_slugs),key,len(programmes)))
-            return self.sortProgrammes(programmes)
-        
-        
+        return channels_known, import_slugs, live_channel_ids, keep_days
+
+
     def cleanChannels(self, channels: list=[], programmes: list=[], opt='PROGRAMMES') -> list: # remove stations with no guidedata
         stations    = list(set([program.get('channel') for program in programmes]))
         tmpChannels = [channel for station in stations for channel in channels if channel.get('id') == station]
@@ -515,49 +624,59 @@ class XMLTVS(object):
         # the Min_Days rule below. Movistar+'s guide export starts at its own
         # day's 00:00, so older linked shows exist only in this file.
         keep_days     = keep_days or {}
-        pseudotv_slug = '@%s' % (PSEUDOTV_SLUG)
-
-        def __filterProgrammes(program):
-            # imports.59 (R2C-8): only our own Custom programmes carry the
-            # citem payload (holiday rule) in their description; decoding it
-            # unpickles data, so imported programmes are no longer decoded.
-            channel = program.get('channel')
-            if isinstance(channel, str) and channel.endswith(pseudotv_slug):
-                citem    = Globals._decodePlot(program.get('desc',([{}],''))[0][0]).get('citem',{})
-                seasonal = citem.get('rules',{}).get(800,{}).get('values',{}).get(0,[{}])[0].get('holiday',{})
-            else:
-                citem    = {}
-                seasonal = {}
-            stopTime = program.get('stop')
-            if isinstance(stopTime, str): stopTime = stopTime.rstrip()
-            if seasonal and seasonal.get('name',str(random.random())) != holiday.get('name'):
-                self.log('[%s] cleanProgrammes, __filterProgrammes removing expired holiday (%s)'%(citem.get('id'),seasonal))
-                return None
-            # imports.59 (S1.4): a stop that isn't text (missing / None) is
-            # unparseable -- kept, per the rule below, without calling the parser.
-            if not isinstance(stopTime, str):
-                return program
-            stop_epoch = clock_helpers.xmltv_to_epoch(stopTime) # imports.63: parsed once, with its offset
-            days = keep_days.get(channel) if isinstance(channel, str) else None
-            if days:
-                link = program.get('catchup-id')
-                if isinstance(link, str) and link.strip():
-                    if stop_epoch is not None and stop_epoch >= now_epoch - days * 86400:
-                        return program
-            # madteevee (imports fork): treat an unparseable stop time as "keep
-            # the programme" (safer than dropping it silently): imported guides
-            # may use other formats. Before imports.63, strpTime's '' on failure
-            # compared with a datetime crashed the add-on at startup once.
-            if stop_epoch is None:
-                return program
-            if stop_epoch < cutoff:
-                self.log('[%s] cleanProgrammes, __filterProgrammes removing expired programmes (%s)'%(citem.get('id'),stopTime))
-                return None  # remove expired content, todo ignore "recordings" ie. media=True
-            return program
-            
-        tmpProgrammes = [program for program in [__filterProgrammes(program) for program in programmes] if program is not None]
+        # madteevee (imports fork, imports.77): the rule for one programme is
+        # _programmeKept (it was the inner __filterProgrammes), shared with the
+        # guide scan (scanStopTimes), so the two can't drift apart.
+        tmpProgrammes = [program for program in programmes
+                         if self._programmeKept(program, now_epoch, cutoff, holiday, keep_days)]
         self.log('cleanProgrammes, before = %s, after = %s'%(len(programmes),len(tmpProgrammes)))
         return tmpProgrammes
+
+
+    def _programmeKept(self, program, now_epoch, cutoff, holiday, keep_days) -> bool:
+        """madteevee (imports fork, imports.77): cleanProgrammes' rule for one
+        programme (its inner __filterProgrammes, moved out unchanged; its lines
+        keep their text): True when the load keeps `program`. `now_epoch` and
+        `cutoff` (now less Min_Days) from one clock read, `holiday` the current
+        holiday (Seasonal), `keep_days` {channel id: days} of the link-replay
+        channels (never None). XMLTVS.scanStopTimes checks each scanned
+        programme of a channel a load keeps with it."""
+        # imports.59 (R2C-8): only our own Custom programmes carry the
+        # citem payload (holiday rule) in their description; decoding it
+        # unpickles data, so imported programmes are no longer decoded.
+        channel = program.get('channel')
+        if isinstance(channel, str) and channel.endswith('@%s' % (PSEUDOTV_SLUG)):
+            citem    = Globals._decodePlot(program.get('desc',([{}],''))[0][0]).get('citem',{})
+            seasonal = citem.get('rules',{}).get(800,{}).get('values',{}).get(0,[{}])[0].get('holiday',{})
+        else:
+            citem    = {}
+            seasonal = {}
+        stopTime = program.get('stop')
+        if isinstance(stopTime, str): stopTime = stopTime.rstrip()
+        if seasonal and seasonal.get('name',str(random.random())) != holiday.get('name'):
+            self.log('[%s] cleanProgrammes, __filterProgrammes removing expired holiday (%s)'%(citem.get('id'),seasonal))
+            return False
+        # imports.59 (S1.4): a stop that isn't text (missing / None) is
+        # unparseable -- kept, per the rule below, without calling the parser.
+        if not isinstance(stopTime, str):
+            return True
+        stop_epoch = clock_helpers.xmltv_to_epoch(stopTime) # imports.63: parsed once, with its offset
+        days = keep_days.get(channel) if isinstance(channel, str) else None
+        if days:
+            link = program.get('catchup-id')
+            if isinstance(link, str) and link.strip():
+                if stop_epoch is not None and stop_epoch >= now_epoch - days * 86400:
+                    return True
+        # madteevee (imports fork): treat an unparseable stop time as "keep
+        # the programme" (safer than dropping it silently): imported guides
+        # may use other formats. Before imports.63, strpTime's '' on failure
+        # compared with a datetime crashed the add-on at startup once.
+        if stop_epoch is None:
+            return True
+        if stop_epoch < cutoff:
+            self.log('[%s] cleanProgrammes, __filterProgrammes removing expired programmes (%s)'%(citem.get('id'),stopTime))
+            return False  # remove expired content, todo ignore "recordings" ie. media=True
+        return True
 
 
     def sortChannels(self, channels: list=[]) -> list:

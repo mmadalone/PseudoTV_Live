@@ -342,13 +342,23 @@ def _guide_chunks(fp):
         if not chunk: return
         yield chunk
 
-def _readGuide(fp, name):
+def _readGuide(fp, name, wanted=None, sink=None):
     """madteevee (imports fork, imports.76): the guide in file object `fp` read
     in ONE streaming pass: (the <tv> attributes, the channels, the programmes),
     as read_data, read_channels and read_programmes give them; ({}, [], []) for
     an empty file (a missing one reads as empty through Kodi's VFS); None when
     the file can't be read or parsed, with read_error's line under `name`. A
     failure never gives part of the guide: what was read before it is dropped.
+
+    madteevee (imports fork, imports.77): `wanted` (a set of channel ids) and
+    `sink` (a callable), for scan_guide. With `wanted`, a programme whose
+    channel attribute is not in it is let go without being converted. With
+    `sink`, each converted programme is handed to sink(programme) and not
+    kept, so the programme list stays empty: the hourly guide check needs only
+    each channel's first start and last stop, and it kept every programme
+    (about 92 MB of Python data for the box's 44 MB guide) to learn them. Both
+    None (every other caller): exactly as before. An exception the sink raises
+    is a failure like any other (None, read_error's line).
 
     Each load read the whole file three times (one parse per read_*), each a
     whole decoded text plus a whole tree at once: about 338 MB at the peak for
@@ -375,7 +385,11 @@ def _readGuide(fp, name):
                 continue
             stack.pop()
             if len(stack) == 1:   # a direct child of the root is complete: converted, then let go
-                if   elem.tag == 'programme': programmes.append(elem_to_programme(elem))
+                if elem.tag == 'programme':
+                    # imports.77: a programme of a channel not asked for is let go unconverted
+                    if wanted is None or elem.get('channel') in wanted:
+                        if sink is None: programmes.append(elem_to_programme(elem))
+                        else:            sink(elem_to_programme(elem))
                 elif elem.tag == 'channel':   channels.append(_channel_item(elem))
                 stack[0].remove(elem)
 
@@ -409,6 +423,20 @@ def read_guide(fp=None):
     XMLTVS.loadGuide's one read of a load.
     """
     return _readGuide(fp, 'read_guide')
+
+def scan_guide(fp, wanted, sink):
+    """
+    scan_guide(fp, wanted, sink) -> True or None
+
+    madteevee (imports fork, imports.77): one streaming pass over the guide in
+    file object 'fp' (_readGuide) that keeps no programme: each programme of a
+    channel in `wanted` (a set of channel ids) is converted and handed to
+    sink(programme); the others are let go unconverted. True when the file was
+    read (an empty or missing file counts: nothing is handed on); None when it
+    can't be read or parsed, or the sink raised (the ERROR line names
+    scan_guide). XMLTVS.scanStopTimes's read: the hourly guide check.
+    """
+    return None if _readGuide(fp, 'scan_guide', wanted, sink) is None else True
 
 def read_data(fp=None, tree=None):
     """

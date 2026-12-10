@@ -941,7 +941,9 @@ def test_build_pass_reads_the_real_clock_and_shares_the_window():
     assert '_update, start = __needsUpdate(citem, threshold, fallback)' in code
     tasks = _code(_src('tasks.py'))
     assert 'fallback, threshold = clock_helpers.build_window(clock_helpers.now(), MAX_GUIDEDAYS)' in tasks
-    assert 'xmltv.loadStopTimes(channels, fallback_epoch=fallback)' in tasks
+    # imports.77 (a deliberate edit): the build filter reads the guide's stop times with the light scan
+    # (XMLTVS.scanStopTimes, the same answer as a full load's loadStopTimes), still with the window's anchor.
+    assert 'xmltv.scanStopTimes(channels, fallback_epoch=fallback)' in tasks
 
 
 @pytest.mark.parametrize('name, first_arg', [('builder.py', 'now'), ('tasks.py', 'clock_helpers.now()')])
@@ -993,11 +995,20 @@ def test_tasks_queues_exactly_the_channels_the_builder_extends(monkeypatch, tz):
     fallbacks = []
 
     class Guide(object):
+        # imports.77 (a deliberate edit): the filter makes its guide copy with XMLTVS(writable=False, m3u=..., load=False)
+        # and asks it scanStopTimes (the same answer as loadStopTimes after a full load); the Builder still asks
+        # loadStopTimes. Both answer from the same stops and record their fallback.
+        def __init__(self, writable=False, m3u=None, load=True):
+            self.loadFailed = False
+
         def loadStopTimes(self, channels, programmes=None, fallback_epoch=None):
             fallbacks.append(fallback_epoch)
             for citem in channels:
                 stop = stops[citem['id']]
                 yield citem['id'], fallback_epoch if stop is None else stop
+
+        def scanStopTimes(self, channels, fallback_epoch=None):
+            return self.loadStopTimes(channels, fallback_epoch=fallback_epoch)
 
     class Playlist(object):
         M3UDATA = {'stations': [{'id': cid} for cid in stops]}

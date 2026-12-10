@@ -394,11 +394,19 @@ def test_cleanself_with_a_known_import_list_is_unchanged(monkeypatch):
 # ================================================================ the build filter
 
 class _Guide(object):
+    # imports.77 (a deliberate edit): the filter makes its guide copy with XMLTVS(writable=False, m3u=..., load=False)
+    # (after the playlist) and asks it scanStopTimes, the light read with loadStopTimes' answer.
     loadFailed = False
+
+    def __init__(self, writable=False, m3u=None, load=True):
+        pass
 
     def loadStopTimes(self, channels, programmes=None, fallback_epoch=None):
         for citem in channels:
             yield citem['id'], fallback_epoch
+
+    def scanStopTimes(self, channels, fallback_epoch=None):
+        return self.loadStopTimes(channels, fallback_epoch=fallback_epoch)
 
 
 def _filter(guide, playlist, drift=None):

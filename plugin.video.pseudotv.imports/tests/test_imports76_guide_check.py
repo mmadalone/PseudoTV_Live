@@ -323,12 +323,15 @@ class GuardRig(object):
             return True
         return False
 
-    def _guide(self):
+    def _guide(self, writable=False, m3u=None, load=True):
+        # imports.77 (a deliberate edit): the filter's guide copy is XMLTVS(writable=False, m3u=..., load=False) and
+        # is asked scanStopTimes (the light read, loadStopTimes' answer); `loads` still records each copy made.
         self.loads.append('XMLTVS')
         rig = self
-        return types.SimpleNamespace(loadFailed=False,
-                                     loadStopTimes=lambda citems, fallback_epoch=None: [(c['id'], rig.stops[c['id']])
-                                                                                        for c in citems])
+
+        def stops(citems, fallback_epoch=None):
+            return [(c['id'], rig.stops[c['id']]) for c in citems]
+        return types.SimpleNamespace(loadFailed=False, loadStopTimes=stops, scanStopTimes=stops)
 
     def _playlist(self):
         stations = [{k: c.get(k) for k in ('id',) + RENDER_KEYS} for c in self.disk]

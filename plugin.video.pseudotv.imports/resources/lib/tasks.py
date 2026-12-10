@@ -1151,9 +1151,6 @@ class Tasks(object):
         fallback, threshold = clock_helpers.build_window(clock_helpers.now(), MAX_GUIDEDAYS)
         detect    = SETTINGS.getSettingBool('Enable_Changed')
 
-        xmltv  = XMLTVS()
-        stops  = dict(xmltv.loadStopTimes(channels, fallback_epoch=fallback))
-
         # imports.29: load currently-rendered M3U state once per filter pass
         # for the drift check below. M3UDATA shape is
         # {'data': str, 'stations': [dict], 'recordings': [dict]}
@@ -1167,13 +1164,29 @@ class Tasks(object):
         # rebuilt from episode 1. Builder skips such a pass anyway (it would
         # load the same unreadable file), so queuing nothing is the same
         # outcome without the flags.
-        unreadable = [XMLTVFLEPATH] if getattr(xmltv, 'loadFailed', False) else []
+        # madteevee (imports fork, imports.77): the playlist is loaded first and
+        # ONCE, and the guide is no longer loaded: XMLTVS() read the whole guide
+        # (about 92 MB of Python data for the box's 44 MB file) plus a playlist
+        # of its own, every hour, to learn each channel's first start and last
+        # stop. The guide copy now reads nothing when it is made (load=False),
+        # is handed this playlist, and its scanStopTimes reads the file in one
+        # light pass that keeps only those two times per channel, with the
+        # load's own rules, so the answer is the one loadStopTimes gave. A
+        # playlist that could not be made at all skips the guide's read: the
+        # pass queues nothing anyway (a guide copy without it would load one).
+        m3u_obj, m3u_unreadable = None, None
         try:
             m3u_obj   = M3U()
             m3u_by_id = {s.get('id'): s for s in (m3u_obj.M3UDATA.get('stations') or [])}
-            if getattr(m3u_obj, 'loadFailed', False): unreadable.append(M3UFLEPATH)
+            if getattr(m3u_obj, 'loadFailed', False): m3u_unreadable = M3UFLEPATH
         except Exception as e:
-            unreadable.append('%s (%s)' % (M3UFLEPATH, e))
+            m3u_unreadable = '%s (%s)' % (M3UFLEPATH, e)
+        stops, unreadable = {}, []
+        if m3u_obj is not None:
+            xmltv = XMLTVS(writable=False, m3u=m3u_obj, load=False)
+            stops = dict(xmltv.scanStopTimes(channels, fallback_epoch=fallback))
+            if getattr(xmltv, 'loadFailed', False): unreadable.append(XMLTVFLEPATH)
+        if m3u_unreadable: unreadable.append(m3u_unreadable)
         if unreadable:
             self.log('_filterChannelsNeedingBuild, no channel is queued this pass: %s could not be read'
                      % (', '.join(unreadable),), xbmc.LOGERROR)

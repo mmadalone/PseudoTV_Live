@@ -289,25 +289,37 @@ def guide_bounds(programmes, channel_ids):
     in `channel_ids`, in one pass over the guide (imports.63: XMLTVS.loadStopTimes
     and hasProgrammes compare times, not text). Non-dict items, non-text channel
     values and programmes whose start or stop can't be parsed are skipped; a
-    channel without a parseable programme is left out."""
+    channel without a parseable programme is left out.
+    madteevee (imports fork, imports.77): the step for one programme is
+    add_guide_bounds, shared with XMLTVS.scanStopTimes (the hourly guide
+    check), which hands it the programmes one at a time as the guide is read."""
     wanted = set(cid for cid in (channel_ids or ()) if isinstance(cid, str))
     bounds = {}
     for programme in programmes or ():
-        if not isinstance(programme, dict):
-            continue
-        channel = programme.get('channel')
-        if not isinstance(channel, str) or channel not in wanted:
-            continue
-        start = xmltv_to_epoch(programme.get('start'))
-        stop = xmltv_to_epoch(programme.get('stop'))
-        if start is None or stop is None:
-            continue
-        first_last = bounds.get(channel)
-        if first_last is None:
-            bounds[channel] = (start, stop)
-        else:
-            bounds[channel] = (min(first_last[0], start), max(first_last[1], stop))
+        add_guide_bounds(bounds, programme, wanted)
     return bounds
+
+
+def add_guide_bounds(bounds, programme, wanted):
+    """madteevee (imports fork, imports.77): guide_bounds' step for one
+    programme, moved out unchanged so the guide scan uses the same rule:
+    `bounds` ({channel id: (first start, last stop)}, epoch seconds) takes in
+    `programme` when it is a dict of a channel in `wanted` (a set of channel
+    ids) whose start and stop both parse; anything else is skipped."""
+    if not isinstance(programme, dict):
+        return
+    channel = programme.get('channel')
+    if not isinstance(channel, str) or channel not in wanted:
+        return
+    start = xmltv_to_epoch(programme.get('start'))
+    stop = xmltv_to_epoch(programme.get('stop'))
+    if start is None or stop is None:
+        return
+    first_last = bounds.get(channel)
+    if first_last is None:
+        bounds[channel] = (start, stop)
+    else:
+        bounds[channel] = (min(first_last[0], start), max(first_last[1], stop))
 
 
 def _first_text(programme, key):

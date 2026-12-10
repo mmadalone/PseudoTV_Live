@@ -30,6 +30,9 @@ class _StubXMLTVS(object):
     assert on the filtered output, not on sort order or programme
     cleanup."""
     def log(self, msg, level=None): pass
+    # imports.77 (a deliberate edit): cleanSelf's read of channels.json moved, unchanged, into its own method
+    # (XMLTVS._channelList, shared with the guide scan); the stub carries the REAL one.
+    _channelList = XMLTVS._channelList
     def sortChannels(self, lst): return list(lst)
     def sortProgrammes(self, lst): return list(lst)
     def cleanProgrammes(self, lst): return list(lst)
