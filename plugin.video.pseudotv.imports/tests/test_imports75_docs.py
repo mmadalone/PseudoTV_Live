@@ -224,11 +224,14 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     imports.76 (a deliberate edit): imports.76's block leads, then imports.75's (unchanged, now the last, so without
     the newline that ended it); imports.74's and imports.73's left the news too.
 
-    imports.77 (a deliberate edit): imports.77's block leads, then imports.76's and imports.75's (still the last)."""
+    imports.77 (a deliberate edit): imports.77's block leads, then imports.76's and imports.75's (still the last).
+
+    imports.78 (a deliberate edit): imports.78's block leads, then imports.77's, imports.76's and imports.75's (still
+    the last)."""
     news = _news()
     assert len(news) <= NEWS_LIMIT
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
+        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
     assert _news_block() == 'v%s\n%s' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT
     text = _read(ADDON, 'changelog.txt')

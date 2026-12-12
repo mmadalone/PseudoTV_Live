@@ -106,9 +106,12 @@ def _news():
 
 
 def _news_block():
-    """imports.77's block of the news: its header line and its lines, up to imports.76's header."""
+    """imports.77's block of the news: its header line and its lines, up to imports.76's header.
+
+    imports.78 (a deliberate edit): it no longer leads the news (imports.78's block does), so it is cut from its own
+    header."""
     news = _news()
-    return news[:news.index('v0.8.0+imports.76\n')]
+    return news[news.index('v%s\n' % VERSION):news.index('v0.8.0+imports.76\n')]
 
 
 def _entry():
@@ -200,22 +203,29 @@ def behaviour_checks(name):
 
 
 def test_one_version_everywhere():
-    assert _addon().get('version') == VERSION
-    assert _news().startswith('v%s\n' % VERSION)
-    assert changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt')).startswith('v.%s\n' % VERSION)
+    # imports.78 (a deliberate edit): imports.77 is no longer the newest release. Its entry and its news block are
+    # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    version = _addon().get('version')
+    assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 77
+    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    text = _read(ADDON, 'changelog.txt')
+    assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     """Kodi shows at most 1,500 characters: imports.77's block leads (at most 624, its header line and its newline
     included), then imports.76's and imports.75's, both as they were (876 characters); imports.74's and older stay out
-    of the news (their changelog entries keep saying them)."""
+    of the news (their changelog entries keep saying them).
+
+    imports.78 (a deliberate edit): imports.78's block leads, then imports.77's (unchanged), imports.76's and
+    imports.75's (both still as they were, imports.75's the last)."""
     news = _news()
     assert len(news) <= NEWS_LIMIT
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
+        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT
-    assert len(news) - len(_news_block()) == OLDER_BLOCKS
+    assert len(news) - news.index('v0.8.0+imports.76\n') == OLDER_BLOCKS     # imports.76's and .75's, as they were
     assert not news.endswith('\n')
     text = _read(ADDON, 'changelog.txt')
     for gone in ('74', '73', '72', '71'):
@@ -224,11 +234,11 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
 
 
 def test_the_pop_up_says_what_you_will_notice():
-    """The plan's words, above the engineering notes; within the pop-up's limit (test_imports55 holds it at 2,500)."""
-    popup = changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt'))
-    assert popup == 'v.%s\n%s' % (VERSION, '\n'.join(POPUP))
+    """The plan's words, above the engineering notes; within the pop-up's limit (test_imports55 holds it at 2,500).
+    imports.78 (a deliberate edit): the pop-up part of imports.77's entry, no longer the newest."""
+    popup = _entry().split('--- engineering notes ---', 1)[0]
+    assert popup == 'v.%s\n%s\n' % (VERSION, '\n'.join(POPUP))
     assert len(popup) < 2500 and popup.count('\nv.') == 0
-    assert _entry().split('--- engineering notes ---', 1)[0] == popup + '\n'
 
 
 def test_the_news_and_the_pop_up_name_each_noticeable_change_in_plain_words():

@@ -248,11 +248,14 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     keep saying them).
 
     imports.77 (a deliberate edit): imports.77's block leads, then imports.76's (unchanged) and imports.75's (still the
-    last, as it was)."""
+    last, as it was).
+
+    imports.78 (a deliberate edit): imports.78's block leads, then imports.77's, imports.76's (unchanged) and
+    imports.75's (still the last)."""
     news = _news()
     assert len(news) <= NEWS_LIMIT
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
+        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT
     assert len(news) - news.index('v0.8.0+imports.75\n') == NEWS_LIMIT - BLOCK_LIMIT   # imports.75's block, as it was
