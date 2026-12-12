@@ -275,6 +275,34 @@ def config_changed(entry):
     return bool(stored) and stored != config_fingerprint(entry)
 
 
+def channels_key(doc):
+    """madteevee (imports fork, imports.78): the hourly imports cycle's
+    "channels.json unchanged" check (tasks.py Tasks._importsCycle): sha256 hex
+    of the document (Channels.channelDATA as loaded) as sorted compact JSON,
+    with each import entry's SYNC_FIELDS left out. Everything else counts, so a
+    change made anywhere else (a channel deleted in Kodi's Channel Manager, a
+    dashboard edit, a Builder save) forces the next cycle to do the full work.
+    The sync results are left out because the sync's own commit rewrites them
+    in every cycle that syncs (last_sync_at at least), and the gate that
+    decides when an import is due reads them itself (Imports.importsDue);
+    counting them would make every sync cost a second full cycle. None when
+    the document can't be made into JSON (the caller then does the full work)."""
+    if not isinstance(doc, dict):
+        return None
+    view = dict(doc)
+    entries = doc.get('imports')
+    if isinstance(entries, list):
+        view['imports'] = [{key: value for key, value in entry.items() if key not in SYNC_FIELDS}
+                           if isinstance(entry, dict) else entry for entry in entries]
+    try:
+        text = json.dumps(view, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+    except (TypeError, ValueError, RecursionError):
+        # not JSON (a non-text key mixed with text keys, a value JSON can't
+        # hold, a loop): no key, so no cycle is skipped on it
+        return None
+    return hashlib.sha256(text.encode('ascii')).hexdigest()
+
+
 def is_valid_id(value):
     """A new import's Identifier: lowercase a-z, 0-9, _ or - only."""
     return isinstance(value, str) and ID_RE.fullmatch(value) is not None

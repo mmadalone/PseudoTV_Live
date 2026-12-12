@@ -69,6 +69,8 @@ EDITED = ['test_imports63_clock.py', 'test_imports75_file_reads.py', 'test_impor
 ITEMS = {1: 'G1', 2: 'G2'}
 CODE = {1: 'scanStopTimes', 2: '_programmeKept'}
 TEST_FILES = ('test_imports77_guide_scan.py', 'test_imports77_docs.py')
+# imports.78 (a deliberate edit): the setting imports.78 adds, left out of this release's hash (see the test).
+IMPORTS78_SETTINGS = ('Imports_Full_Refresh_Hours',)
 # The lines the docs cite (as at the commit they name) and the code each holds.
 REFS = {
     ('tasks.py', 1121): 'def _filterChannelsNeedingBuild(self, channels):',
@@ -250,12 +252,41 @@ def test_each_fix_is_named_once_with_its_item_and_its_code():
             assert CODE[number] in line, (name, number)
 
 
+# imports.78 (a deliberate edit): the docs cite lines as at 02df15bd; imports.78 changed lines above some of them.
+# MOVED: per cited file, imports.78's changes as `git diff -U0 288d1b4c` gives them, (first line as at 02df15bd, lines
+# there, lines now) per change (none = a file it didn't change); ~/.claude/plans/imports78/tools/moved78.py prints it.
+MOVED = {
+    'tasks.py': ((36, 0, 6), (54, 1, 6), (1052, 0, 7), (1081, 0, 5), (1092, 0, 3), (1095, 1, 1), (1098, 1, 4),
+                 (1101, 1, 2), (1103, 0, 2), (1119, 2, 152)),
+    'xmltvs.py': ((605, 3, 13),),
+    'xmltv.py': (),
+    'replay_helpers.py': ((324, 0, 80),),
+}
+
+
+def _line_now(filename, number):
+    """imports.78 (a deliberate edit): where line `number` as at 02df15bd is now: moved down (or up) by every change
+    MOVED lists above it; a cited line inside a change would be a line imports.78 rewrote, which none is."""
+    shift = 0
+    for first, there, now in MOVED[filename]:
+        last = first + there - 1 if there else first          # an insertion (there == 0) goes after `first`
+        assert not (there and first <= number <= last), (filename, number)
+        if last < number:
+            shift += now - there
+    return number + shift
+
+
 def test_the_cited_lines_hold_the_code():
-    """Each 'file:line' the docs cite holds the code named there, and both the notes and the section cite it."""
+    """Each 'file:line' the docs cite holds the code named there, and both the notes and the section cite it.
+
+    imports.78 (a deliberate edit): the code is looked for at the cited line as imports.78 moved it (MOVED); the
+    docs still cite it as at 02df15bd, as they say."""
     notes, section = _notes(), _section()
+    assert sorted(MOVED) == sorted(set(filename for filename, _number in REFS))
     for (filename, number), code in sorted(REFS.items()):
         lines = _read(LIB, filename).splitlines()
-        assert lines[number - 1].strip() == code, (filename, number, lines[number - 1])
+        now = _line_now(filename, number)
+        assert lines[now - 1].strip() == code, (filename, number, now, lines[now - 1])
         for name, text in (('notes', notes), ('FORK_NOTES', section)):
             assert ('%s:%d' % (filename, number) in text or ':%d' % number in text), (name, filename, number)
 
@@ -366,9 +397,13 @@ def test_the_counts_in_the_docs_agree():
 
 def test_the_settings_are_unchanged():
     """imports.77 adds and changes no setting: the (id, type, default) of each of the 117 settings hash as at
-    imports.76, so a rollback needs no settings migration."""
+    imports.76, so a rollback needs no settings migration.
+
+    imports.78 (a deliberate edit): imports.78 adds Imports_Full_Refresh_Hours (IMPORTS78_SETTINGS); it is left out
+    here, so this release's 117 still hash as it left them."""
     rows = []
     for node in _settings().iter('setting'):
+        if node.get('id') in IMPORTS78_SETTINGS: continue
         default = node.find('default')
         rows.append('%s|%s|%s' % (node.get('id'), node.get('type'), (default.text or '') if default is not None else ''))
     digest = hashlib.sha256('\n'.join(sorted(rows)).encode('utf-8')).hexdigest()

@@ -322,6 +322,86 @@ def add_guide_bounds(bounds, programme, wanted):
         bounds[channel] = (min(first_last[0], start), max(first_last[1], stop))
 
 
+# madteevee (imports fork, imports.78): the guide self-heal's one rule (imports.56;
+# imports.59 S11: only a show that hasn't ended counts, and one whose stop can't
+# be read counts as not ended), shared by two readers so they can never
+# disagree: Imports._guideUnended scans the loaded guide (slice_unended), and
+# the hourly quiet-cycle check (Tasks._importsCycle, through
+# Imports.importsDue) asks a per-import "latest stop" record taken from the
+# guide just written (guide_cover, cover_unended), so a skipped hour needs no
+# guide load. COVER_OPEN is the record's value for an import that has a show
+# whose stop can't be read: such a slice never counts as ended.
+COVER_OPEN = float('inf')
+
+
+def import_stop(programme, suffix):
+    """madteevee (imports fork, imports.78): None when `programme` is not one
+    of the import's (not a dict, or its channel is not text ending in
+    `suffix`, '@<import id>' -- the test the self-heal has always used);
+    COVER_OPEN when its stop can't be read; else its stop in epoch seconds."""
+    if not isinstance(programme, dict):
+        return None
+    channel = programme.get('channel')
+    if not isinstance(channel, str) or not channel.endswith(suffix):
+        return None
+    stop = xmltv_to_epoch(programme.get('stop'))
+    return COVER_OPEN if stop is None else stop
+
+
+def _unended(stop, now):
+    """madteevee (imports fork, imports.78): the rule itself. `stop` is what
+    import_stop gives (None: not the import's) or a recorded latest stop (None:
+    the import had no show)."""
+    return stop is not None and stop > now
+
+
+def slice_unended(programmes, import_id, now):
+    """madteevee (imports fork, imports.78): True when the import has a show in
+    `programmes` that hasn't ended at `now` (epoch seconds); stops at the first
+    one. The scan Imports._guideNeedsSelfHeal has made since imports.59."""
+    suffix = '@%s' % (import_id,)
+    for programme in programmes or ():
+        if _unended(import_stop(programme, suffix), now):
+            return True
+    return False
+
+
+def guide_cover(programmes, import_ids, keep=None):
+    """madteevee (imports fork, imports.78): {import id: the latest stop of its
+    shows in `programmes`} for each id in `import_ids`: COVER_OPEN when one of
+    its stops can't be read, None when it has no show. `keep`, when given,
+    leaves out the programmes it refuses: the quiet-cycle record keeps what
+    render_xmltv wrote (renderers._placeable, minus the programmes the guide
+    writer refused), so the record holds what the written guide holds.
+    cover_unended(cover, id, now) then answers what slice_unended answers
+    over that guide, for any later `now`, without keeping or reading the
+    guide."""
+    suffixes = [(iid, '@%s' % (iid,)) for iid in (import_ids or ())]
+    cover = {iid: None for iid, _suffix in suffixes}
+    for programme in programmes or ():
+        kept = None
+        for iid, suffix in suffixes:
+            stop = import_stop(programme, suffix)
+            if stop is None:
+                continue
+            if kept is None:
+                kept = keep is None or bool(keep(programme))
+            if not kept:
+                break
+            last = cover[iid]
+            if last is None or stop > last:
+                cover[iid] = stop
+    return cover
+
+
+def cover_unended(cover, import_id, now):
+    """madteevee (imports fork, imports.78): slice_unended's answer from a
+    guide_cover record: True when the import's latest recorded stop is after
+    `now`. An import missing from the record (or no record) counts as having no
+    show, so the self-heal's other checks decide, as for an empty slice."""
+    return _unended((cover or {}).get(import_id), now)
+
+
 def _first_text(programme, key):
     """The first text of a programme field: a plain string, or the first
     (text, lang) pair as the XMLTV reader gives it; '' for anything else."""

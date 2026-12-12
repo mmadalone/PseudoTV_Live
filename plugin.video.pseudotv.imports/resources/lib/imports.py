@@ -130,6 +130,24 @@ def computeRetryDelay(curve, fail_count, refresh_interval_sec):
     cycle (e.g., LAN outage). Always capped at refresh_interval_sec
     (operator-set ceiling).
     """
+    return _retryDelay(curve, fail_count, refresh_interval_sec, earliest=False)
+
+
+def earliestRetryDelay(curve, fail_count, refresh_interval_sec):
+    """madteevee (imports fork, imports.78): the smallest delay
+    computeRetryDelay can give for the same arguments -- its jitter at the
+    low end of the band, no random draw. The hourly quiet-cycle check's dry
+    run (Imports.importsDue) uses it, so it calls a failing import due as
+    soon as any draw of syncAll's could sync it: syncAll's one draw then
+    decides, as before (two separate draws would have halved the chance of a
+    retry at the band's hour)."""
+    return _retryDelay(curve, fail_count, refresh_interval_sec, earliest=True)
+
+
+def _retryDelay(curve, fail_count, refresh_interval_sec, earliest):
+    """madteevee (imports fork, imports.78): computeRetryDelay's rule, moved
+    here unchanged so that its two readers share it: a random jitter
+    (computeRetryDelay) or the band's low end (earliest, earliestRetryDelay)."""
     if curve == 'disabled' or fail_count <= 0:
         return refresh_interval_sec
     if curve == 'fixed':
@@ -145,7 +163,10 @@ def computeRetryDelay(curve, fail_count, refresh_interval_sec):
     # magnitude, e.g. -60//8 = -8 vs 60//8 = 7; using the same positive
     # bound on both sides keeps the band actually symmetric).
     jitter_bound = delay // 8
-    jitter = random.randint(-jitter_bound, jitter_bound) if jitter_bound > 0 else 0
+    if earliest:
+        jitter = -jitter_bound
+    else:
+        jitter = random.randint(-jitter_bound, jitter_bound) if jitter_bound > 0 else 0
     return max(1, min(delay + jitter, refresh_interval_sec))
 
 # Maximum cascade scan steps before giving up (plan H5).
@@ -255,6 +276,18 @@ def _isDiskMissing(import_id, scope):
 # re-forcing more often than this. Per process: a Kodi restart re-arms it.
 GUIDE_SELFHEAL_MIN_INTERVAL_SEC = 3 * 3600
 _GUIDE_SELFHEAL_LAST = {}  # {import_id: epoch of the last self-heal sync}
+
+# madteevee (imports fork, imports.78): what syncAll's per-import gate
+# (Imports._gateDecision) decides for one import. GATE_SKIPPED and
+# GATE_ABANDONED are also the status of the result syncAll then records
+# without syncOne (Imports._gatedResult; importcfg_helpers.SKIPPED_STATUSES);
+# a GATE_DISABLED import still goes to syncOne, which answers 'disabled';
+# GATE_SYNC is an import syncOne syncs now. Imports.importsDue, the hourly
+# quiet-cycle check, asks the same gate without syncing anything.
+GATE_SYNC      = 'sync'
+GATE_DISABLED  = 'disabled'
+GATE_SKIPPED   = 'skipped'
+GATE_ABANDONED = 'abandoned'
 
 # madteevee (imports fork, imports.59, S12): dashboard messages for an import
 # whose replay needs per-show links from its playlist add-on's guide export
@@ -1194,6 +1227,320 @@ class Imports(object):
         return None
 
 
+    @staticmethod
+    def _gatedResult(iid, import_cfg, decision):
+        """madteevee (imports fork, imports.78): the result syncAll records for
+        an import its gate holds back (_gateDecision's GATE_SKIPPED or
+        GATE_ABANDONED, which is the result's status), moved unchanged out of
+        syncAll: a copy of the entry, nothing parsed, no error. It never
+        reaches syncOne, so the commit keeps the entry as it is
+        (importcfg_helpers.SKIPPED_STATUSES)."""
+        return {
+            'import_id'  : iid,
+            'status'     : decision,
+            'updated_cfg': dict(import_cfg),
+            'parsed'     : [],
+            'new'        : [],
+            'refreshed'  : [],
+            'orphans'    : [],
+            'epg_pairs' : [],
+            'epg_id_map': {},
+            'error'      : None,
+        }
+
+    def _gateDecision(self, import_cfg, existing_channels, force_scope, self_heal, log, retry_delay=None):
+        """madteevee (imports fork, imports.78): syncAll's per-import gate,
+        moved here unchanged (the same checks, settings reads, stat checks and
+        log lines, in the same order) so that syncAll and the hourly
+        quiet-cycle check (importsDue) share one set of rules. Returns
+        (decision, cfg_changed):
+          GATE_DISABLED  -- a switched-off import: no check applies to it and
+                            none logs; syncAll still calls syncOne, which
+                            answers 'disabled';
+          GATE_ABANDONED -- failing for Imports_Failure_Abandon_Hours or more;
+          GATE_SKIPPED   -- held back by its refresh interval or retry backoff;
+          GATE_SYNC      -- syncOne syncs it now (also an enabled import
+                            without an id: syncOne answers 'failed' for it).
+        cfg_changed: its settings changed since its last sync (imports.69;
+        syncOne's full_read).
+        self_heal(import_cfg, existing_channels): the imports.56 guide
+        self-heal check -- syncAll passes _guideNeedsSelfHeal (which takes the
+        self-heal slot when it answers True), importsDue a dry check that
+        never does.
+        log(msg, level=...): syncAll passes self.log; importsDue drops every
+        line.
+        retry_delay(curve, fail_count, refresh_interval_sec): the failure
+        backoff. None (syncAll) is computeRetryDelay, as before the move: one
+        random draw in its jitter band. importsDue passes earliestRetryDelay,
+        the band's low end, so the dry run calls a failing import due whenever
+        syncAll's draw could sync it, and that one draw decides."""
+        iid = import_cfg.get('id') or ''
+        if not import_cfg.get('enabled', True):
+            # imports.78: as before the move, a switched-off import is forced
+            # by nothing and held back by nothing below (every check is for an
+            # enabled import, and the self-heal answers False for it), and
+            # nothing is logged for it.
+            return GATE_DISABLED, False
+
+        # imports.25 / .27: per-import refresh-interval gate. Honors the
+        # operator-facing `refresh_interval_min` setting (saved by the
+        # dashboard's edit-import dialog at manager.html:1678). Skip this
+        # import when: enabled AND no force-bypass active AND interval > 0
+        # AND less time elapsed than interval.
+        #
+        # imports.27: `force_active` is per-import — set True only when
+        # `force_scope` matches THIS import's id specifically OR is 'all'.
+        # Pre-imports.27 a single-import kick (Renumber on import X, say)
+        # would bypass the gate for EVERY import in the cycle because
+        # `force` was a boolean stripped of scope info. The kick property
+        # already encoded scope (see server.py:1227/1299/1472 + the 4
+        # 'all' setters); now the gate uses it. Disabled imports fall
+        # through to syncOne, which already returns status='disabled'
+        # (preserves existing per_import_results shape for that case).
+        #
+        # Operator edits to imported channels (rename / logo / number /
+        # enabled / favorite / group / tombstoned) are preserved across
+        # syncs by the existing imports.20 `operator_overrides` mechanism
+        # in `_mergeChannel` and `cascadeAllocate` — imports.25 + .27 do
+        # NOT weaken that guarantee. Skipped imports trivially preserve
+        # (no merge runs); non-skipped imports go through the same merge
+        # that respected operator_overrides before. See plan in
+        # /home/madalone/.claude/plans/dig-into-c-do-typed-kettle.md.
+        force_active = (force_scope == 'all'
+                        or (force_scope is not None
+                            and force_scope == import_cfg.get('id')))
+
+        # imports.69: the settings gate (Kubernetes generation /
+        # observedGeneration). A dashboard change stores
+        # config_key='pending', and every sync attempt records the
+        # fingerprint of the settings it acted on, so an import whose
+        # settings changed since its last attempt -- a Save, also one made
+        # while a sync ran, or a hand edit -- syncs now, with one full read
+        # of its playlist. It goes through the force path, so the abandon
+        # check and the interval and retry gates don't hold it (like a
+        # Refresh). A missing config_key (entries from before imports.69)
+        # counts as unchanged; a switched-off import is not forced
+        # (syncOne returns 'disabled' for it anyway).
+        cfg_changed = bool(import_cfg.get('enabled', True)) and importcfg_helpers.config_changed(import_cfg)
+        if cfg_changed and not force_active:
+            force_active = True
+            log('[%s] syncAll, settings changed since its last sync -- syncing it now' % (iid,),
+                level=xbmc.LOGINFO)
+
+        # imports.43: disk-presence check. When the configured scope
+        # detects missing/stub on-disk M3U or per-import EPG cache,
+        # force-sync THIS import regardless of refresh_interval_min.
+        # Integrates with the existing force_active mechanism so all
+        # downstream gate logic (abandon check at the next block, normal
+        # gate at the elapsed-time check) automatically honors disk-
+        # missing as a force-sync trigger — zero new branching needed.
+        # Skipped when force_active is already True (no point double-
+        # forcing) or when the import is disabled / lacks an id (the
+        # next block handles that). Setting reads use the same defensive
+        # try/except + fallback pattern as the imports.28 retry curve
+        # reads two blocks down — settings.xml edge cases (corrupt,
+        # missing) don't break the gate.
+        if not force_active and import_cfg.get('enabled', True) and import_cfg.get('id'):
+            try:
+                scope = DISK_PRESENCE_SCOPE_BY_CODE.get(
+                    int(SETTINGS.getSettingInt('Imports_Disk_Presence_Scope') or 0),
+                    'main_m3u',
+                )
+            except Exception:
+                scope = 'main_m3u'
+            if _isDiskMissing(import_cfg.get('id'), scope):
+                force_active = True
+                log('[%s] syncAll, disk-presence: forcing sync (scope=%s, file missing/stub)'
+                    % (import_cfg.get('id'), scope), level=xbmc.LOGINFO)
+
+        # imports.56: guide self-heal — an import whose guide is missing
+        # from the guide data being written gets synced now rather than
+        # after refresh_interval_min. With syncOne's cache fallback this
+        # restores the guide even while the source is unreachable.
+        if not force_active and self_heal(import_cfg, existing_channels):
+            force_active = True
+            log('[%s] syncAll, guide missing from %s — forcing a sync (self-heal)'
+                % (iid, XMLTVFLE), level=xbmc.LOGWARNING)
+
+        # imports.59 (S17): the playlist add-on wrote a new guide export
+        # (the replay links) since the one last read -- sync now, so the
+        # new links reach the guide within the hour instead of after
+        # refresh_interval_min (10 h on madteevee). Same force pattern as
+        # the two checks above, so the abandon check and the failure
+        # backoff below still rule a failing import.
+        if (not force_active and import_cfg.get('enabled', True)
+                and import_cfg.get('last_status') != 'failed'
+                and self._linksChanged(import_cfg, existing_channels)):
+            force_active = True
+            log('[%s] syncAll, new replay links file — forcing a sync' % (iid,),
+                level=xbmc.LOGINFO)
+
+        # imports.70 (c): the replay-links file is too old to trust
+        # (replay_helpers.LINKS_STALE_AFTER_S): sync when it became stale
+        # after this import's last sync, so upcoming shows follow the guide
+        # at the next imports cycle instead of after refresh_interval_min,
+        # and again at every cycle while it stays stale once the last sync
+        # is LINKS_STALE_RESYNC_SECS old (the user's choice of 2026-11-14:
+        # about hourly with a cycle of an hour or less), so each channel's
+        # replay on/off (S9) follows the show on air. Same force pattern as
+        # S17: never for a switched-off or failing import, so the abandon
+        # check and the failure backoff below still rule those.
+        if (not force_active and import_cfg.get('enabled', True)
+                and import_cfg.get('last_status') != 'failed'
+                and self._linksWentStale(import_cfg, existing_channels)):
+            force_active = True
+            log('[%s] syncAll, replay links file is stale — forcing a sync' % (iid,),
+                level=xbmc.LOGINFO)
+
+        if (import_cfg.get('enabled', True)
+            and import_cfg.get('id')):
+            try:
+                rim = int(import_cfg.get('refresh_interval_min') or 0)
+            except (TypeError, ValueError):
+                rim = 0
+            try:
+                last = int(import_cfg.get('last_sync_at') or 0)
+            except (TypeError, ValueError):
+                last = 0
+
+            # imports.28: failure-aware retry / abandon gating.
+            #
+            # Read curve + abandon-hours from settings ONCE per cycle (cheap
+            # cached reads, but doing it inside the loop keeps the test
+            # mocks deterministic). `disabled` curve preserves pre-.28
+            # behavior exactly — gate fires at rim*60 regardless of
+            # last_status. Abandon-hours=0 means "never abandon" (default).
+            # imports.56: no `or 1` — it turned the 'Disabled' option
+            # (code 0) into 'aggressive', so Disabled never took effect.
+            # A failed read still falls back to 'aggressive' (the default).
+            try:
+                curve = RETRY_CURVE_BY_CODE.get(
+                    int(SETTINGS.getSettingInt('Imports_Failure_Retry_Curve')),
+                    'aggressive',
+                )
+            except Exception:
+                curve = 'aggressive'
+            try:
+                abandon_hours = int(SETTINGS.getSettingInt('Imports_Failure_Abandon_Hours') or 0)
+            except Exception:
+                abandon_hours = 0
+
+            try:
+                fail_count = int(import_cfg.get('fail_count') or 0)
+            except (TypeError, ValueError):
+                fail_count = 0
+            try:
+                failed_since = int(import_cfg.get('failed_since') or 0) or None
+            except (TypeError, ValueError):
+                failed_since = None
+            last_status = import_cfg.get('last_status')
+            # imports.56: consecutive guide-only failures (see syncOne).
+            try:
+                epg_fail_count = int(import_cfg.get('epg_fail_count') or 0)
+            except (TypeError, ValueError):
+                epg_fail_count = 0
+
+            now = int(time.time())
+
+            # 1) Abandon check FIRST (precedes normal gate). When an import
+            # has been failing for >= abandon_hours, status flips to
+            # 'abandoned' and the gate skips unconditionally — operator
+            # must hit Refresh (force_scope match) to wake it back up.
+            # Bypass-on-force keeps a manual Refresh actually meaningful;
+            # without it, abandon would be a one-way trap.
+            is_abandoned = (
+                abandon_hours > 0
+                and failed_since
+                and last_status == 'failed'
+                and (now - failed_since) >= abandon_hours * 3600
+            )
+            if is_abandoned and not force_active:
+                log('[%s] syncAll, abandoned: failing %ds >= %dh (force Refresh to retry)'
+                    % (iid, now - failed_since, abandon_hours), level=xbmc.LOGINFO)
+                # 'abandoned' is a DERIVED status emitted in this result
+                # only. We deliberately do NOT write last_status='abandoned'
+                # into updated_cfg — storage keeps last_status='failed'
+                # (which is still the true storage state), and the next
+                # cycle's abandon check re-evaluates from failed_since +
+                # the current Imports_Failure_Abandon_Hours setting.
+                # server.py mirrors this derivation when serving the
+                # imports list so the dashboard sees the abandoned state.
+                return GATE_ABANDONED, cfg_changed
+
+            # 2) Normal gate (with failure-aware effective interval).
+            # When the import is in a consecutive-failure run, derive a
+            # shorter retry interval from the configured curve. Capped at
+            # rim*60 so operator's ceiling is honored.
+            if not force_active and rim > 0 and last > 0:
+                # imports.78: syncAll's backoff, or the dry run's earliest one
+                # (retry_delay, see the docstring).
+                backoff = computeRetryDelay if retry_delay is None else retry_delay
+                effective_gate_sec = rim * 60
+                if last_status == 'failed' and fail_count > 0:
+                    effective_gate_sec = backoff(curve, fail_count, rim * 60)
+                elif epg_fail_count > 0:
+                    # imports.56: the guide failed last time while the
+                    # channel list was fine — retry on the same curve.
+                    effective_gate_sec = backoff(curve, epg_fail_count, rim * 60)
+                elapsed = now - last
+                # Defensive: 0 <= elapsed guards against negative values from
+                # clock skew (NTP step backwards, system time set manually,
+                # etc.) — never block a sync because of a misbehaving clock.
+                if 0 <= elapsed < effective_gate_sec:
+                    if last_status == 'failed' and fail_count > 0:
+                        log('[%s] syncAll, retry gate: skipped (elapsed %ds < %ds backoff, fail_count=%d, curve=%s)'
+                            % (iid, elapsed, effective_gate_sec, fail_count, curve), level=xbmc.LOGINFO)
+                    elif epg_fail_count > 0:
+                        log('[%s] syncAll, guide retry gate: skipped (elapsed %ds < %ds backoff, epg_fail_count=%d, curve=%s)'
+                            % (iid, elapsed, effective_gate_sec, epg_fail_count, curve), level=xbmc.LOGINFO)
+                    else:
+                        log('[%s] syncAll, refresh-interval gate: skipped (elapsed %ds < %dm)'
+                            % (iid, elapsed, rim), level=xbmc.LOGINFO)
+                    return GATE_SKIPPED, cfg_changed
+
+        return GATE_SYNC, cfg_changed
+
+    def importsDue(self, cover):
+        """madteevee (imports fork, imports.78): the ids of the imports that
+        syncAll would sync now in a cycle without a kick -- _gateDecision's
+        GATE_SYNC, asked without syncing, logging or using anything up. The
+        hourly quiet-cycle check (tasks.py Tasks._importsCycle) skips the
+        cycle only when this is empty.
+          - No kick (force_scope None): a kick always runs the full cycle.
+          - The self-heal is _selfHealDue against `cover`, the coverage the
+            last full cycle recorded from the guide it wrote
+            (replay_helpers.guide_cover), instead of a scan of a loaded guide.
+            It never takes the self-heal slot (_GUIDE_SELFHEAL_LAST), so the
+            full cycle this answer starts still self-heals.
+          - Every log line is dropped (the full cycle logs its own).
+          - A failing import's backoff is earliestRetryDelay, the low end of
+            computeRetryDelay's random band: due whenever syncAll's own draw
+            could sync it (that draw then decides, as before).
+        A switched-off import is never due; an enabled one without an id
+        always is (syncOne is called for it in every cycle), as ''.
+        Requires self.channels."""
+        if self.channels is None:
+            raise RuntimeError('importsDue() requires self.channels to be set')
+        imports = list(self.channels.getImports() or [])
+        existing_channels = list(self.channels.getChannels() or [])
+
+        def _covered(iid, now):
+            return replay_helpers.cover_unended(cover, iid, now)
+
+        def _self_heal(import_cfg, existing):
+            return self._selfHealDue(import_cfg, existing, time.time(), _covered)
+
+        def _quiet(msg, level=None):
+            return None
+
+        due = []
+        for import_cfg in imports:
+            decision, _cfg_changed = self._gateDecision(import_cfg, existing_channels, None, _self_heal, _quiet,
+                                                        earliestRetryDelay)
+            if decision == GATE_SYNC:
+                due.append(import_cfg.get('id') or '')
+        return due
+
     def syncAll(self, force_scope=None):
         """
         Sync every enabled import; cascade-allocate; merge into channels.json
@@ -1279,242 +1626,16 @@ class Imports(object):
                     self.log('syncAll, interrupted before [%s]' % iid)
                     break
 
-            # imports.25 / .27: per-import refresh-interval gate. Honors the
-            # operator-facing `refresh_interval_min` setting (saved by the
-            # dashboard's edit-import dialog at manager.html:1678). Skip this
-            # import when: enabled AND no force-bypass active AND interval > 0
-            # AND less time elapsed than interval.
-            #
-            # imports.27: `force_active` is per-import — set True only when
-            # `force_scope` matches THIS import's id specifically OR is 'all'.
-            # Pre-imports.27 a single-import kick (Renumber on import X, say)
-            # would bypass the gate for EVERY import in the cycle because
-            # `force` was a boolean stripped of scope info. The kick property
-            # already encoded scope (see server.py:1227/1299/1472 + the 4
-            # 'all' setters); now the gate uses it. Disabled imports fall
-            # through to syncOne, which already returns status='disabled'
-            # (preserves existing per_import_results shape for that case).
-            #
-            # Operator edits to imported channels (rename / logo / number /
-            # enabled / favorite / group / tombstoned) are preserved across
-            # syncs by the existing imports.20 `operator_overrides` mechanism
-            # in `_mergeChannel` and `cascadeAllocate` — imports.25 + .27 do
-            # NOT weaken that guarantee. Skipped imports trivially preserve
-            # (no merge runs); non-skipped imports go through the same merge
-            # that respected operator_overrides before. See plan in
-            # /home/madalone/.claude/plans/dig-into-c-do-typed-kettle.md.
-            force_active = (force_scope == 'all'
-                            or (force_scope is not None
-                                and force_scope == import_cfg.get('id')))
-
-            # imports.69: the settings gate (Kubernetes generation /
-            # observedGeneration). A dashboard change stores
-            # config_key='pending', and every sync attempt records the
-            # fingerprint of the settings it acted on, so an import whose
-            # settings changed since its last attempt -- a Save, also one made
-            # while a sync ran, or a hand edit -- syncs now, with one full read
-            # of its playlist. It goes through the force path, so the abandon
-            # check and the interval and retry gates don't hold it (like a
-            # Refresh). A missing config_key (entries from before imports.69)
-            # counts as unchanged; a switched-off import is not forced
-            # (syncOne returns 'disabled' for it anyway).
-            cfg_changed = bool(import_cfg.get('enabled', True)) and importcfg_helpers.config_changed(import_cfg)
-            if cfg_changed and not force_active:
-                force_active = True
-                self.log('[%s] syncAll, settings changed since its last sync -- syncing it now' % (iid,),
-                         level=xbmc.LOGINFO)
-
-            # imports.43: disk-presence check. When the configured scope
-            # detects missing/stub on-disk M3U or per-import EPG cache,
-            # force-sync THIS import regardless of refresh_interval_min.
-            # Integrates with the existing force_active mechanism so all
-            # downstream gate logic (abandon check at the next block, normal
-            # gate at the elapsed-time check) automatically honors disk-
-            # missing as a force-sync trigger — zero new branching needed.
-            # Skipped when force_active is already True (no point double-
-            # forcing) or when the import is disabled / lacks an id (the
-            # next block handles that). Setting reads use the same defensive
-            # try/except + fallback pattern as the imports.28 retry curve
-            # reads two blocks down — settings.xml edge cases (corrupt,
-            # missing) don't break the gate.
-            if not force_active and import_cfg.get('enabled', True) and import_cfg.get('id'):
-                try:
-                    scope = DISK_PRESENCE_SCOPE_BY_CODE.get(
-                        int(SETTINGS.getSettingInt('Imports_Disk_Presence_Scope') or 0),
-                        'main_m3u',
-                    )
-                except Exception:
-                    scope = 'main_m3u'
-                if _isDiskMissing(import_cfg.get('id'), scope):
-                    force_active = True
-                    self.log('[%s] syncAll, disk-presence: forcing sync (scope=%s, file missing/stub)'
-                             % (import_cfg.get('id'), scope), level=xbmc.LOGINFO)
-
-            # imports.56: guide self-heal — an import whose guide is missing
-            # from the guide data being written gets synced now rather than
-            # after refresh_interval_min. With syncOne's cache fallback this
-            # restores the guide even while the source is unreachable.
-            if not force_active and self._guideNeedsSelfHeal(import_cfg, existing_channels):
-                force_active = True
-                self.log('[%s] syncAll, guide missing from %s — forcing a sync (self-heal)'
-                         % (iid, XMLTVFLE), level=xbmc.LOGWARNING)
-
-            # imports.59 (S17): the playlist add-on wrote a new guide export
-            # (the replay links) since the one last read -- sync now, so the
-            # new links reach the guide within the hour instead of after
-            # refresh_interval_min (10 h on madteevee). Same force pattern as
-            # the two checks above, so the abandon check and the failure
-            # backoff below still rule a failing import.
-            if (not force_active and import_cfg.get('enabled', True)
-                    and import_cfg.get('last_status') != 'failed'
-                    and self._linksChanged(import_cfg, existing_channels)):
-                force_active = True
-                self.log('[%s] syncAll, new replay links file — forcing a sync' % (iid,),
-                         level=xbmc.LOGINFO)
-
-            # imports.70 (c): the replay-links file is too old to trust
-            # (replay_helpers.LINKS_STALE_AFTER_S): sync when it became stale
-            # after this import's last sync, so upcoming shows follow the guide
-            # at the next imports cycle instead of after refresh_interval_min,
-            # and again at every cycle while it stays stale once the last sync
-            # is LINKS_STALE_RESYNC_SECS old (the user's choice of 2026-11-14:
-            # about hourly with a cycle of an hour or less), so each channel's
-            # replay on/off (S9) follows the show on air. Same force pattern as
-            # S17: never for a switched-off or failing import, so the abandon
-            # check and the failure backoff below still rule those.
-            if (not force_active and import_cfg.get('enabled', True)
-                    and import_cfg.get('last_status') != 'failed'
-                    and self._linksWentStale(import_cfg, existing_channels)):
-                force_active = True
-                self.log('[%s] syncAll, replay links file is stale — forcing a sync' % (iid,),
-                         level=xbmc.LOGINFO)
-
-            if (import_cfg.get('enabled', True)
-                and import_cfg.get('id')):
-                try:
-                    rim = int(import_cfg.get('refresh_interval_min') or 0)
-                except (TypeError, ValueError):
-                    rim = 0
-                try:
-                    last = int(import_cfg.get('last_sync_at') or 0)
-                except (TypeError, ValueError):
-                    last = 0
-
-                # imports.28: failure-aware retry / abandon gating.
-                #
-                # Read curve + abandon-hours from settings ONCE per cycle (cheap
-                # cached reads, but doing it inside the loop keeps the test
-                # mocks deterministic). `disabled` curve preserves pre-.28
-                # behavior exactly — gate fires at rim*60 regardless of
-                # last_status. Abandon-hours=0 means "never abandon" (default).
-                # imports.56: no `or 1` — it turned the 'Disabled' option
-                # (code 0) into 'aggressive', so Disabled never took effect.
-                # A failed read still falls back to 'aggressive' (the default).
-                try:
-                    curve = RETRY_CURVE_BY_CODE.get(
-                        int(SETTINGS.getSettingInt('Imports_Failure_Retry_Curve')),
-                        'aggressive',
-                    )
-                except Exception:
-                    curve = 'aggressive'
-                try:
-                    abandon_hours = int(SETTINGS.getSettingInt('Imports_Failure_Abandon_Hours') or 0)
-                except Exception:
-                    abandon_hours = 0
-
-                try:
-                    fail_count = int(import_cfg.get('fail_count') or 0)
-                except (TypeError, ValueError):
-                    fail_count = 0
-                try:
-                    failed_since = int(import_cfg.get('failed_since') or 0) or None
-                except (TypeError, ValueError):
-                    failed_since = None
-                last_status = import_cfg.get('last_status')
-                # imports.56: consecutive guide-only failures (see syncOne).
-                try:
-                    epg_fail_count = int(import_cfg.get('epg_fail_count') or 0)
-                except (TypeError, ValueError):
-                    epg_fail_count = 0
-
-                now = int(time.time())
-
-                # 1) Abandon check FIRST (precedes normal gate). When an import
-                # has been failing for >= abandon_hours, status flips to
-                # 'abandoned' and the gate skips unconditionally — operator
-                # must hit Refresh (force_scope match) to wake it back up.
-                # Bypass-on-force keeps a manual Refresh actually meaningful;
-                # without it, abandon would be a one-way trap.
-                is_abandoned = (
-                    abandon_hours > 0
-                    and failed_since
-                    and last_status == 'failed'
-                    and (now - failed_since) >= abandon_hours * 3600
-                )
-                if is_abandoned and not force_active:
-                    self.log('[%s] syncAll, abandoned: failing %ds >= %dh (force Refresh to retry)'
-                             % (iid, now - failed_since, abandon_hours), level=xbmc.LOGINFO)
-                    # 'abandoned' is a DERIVED status emitted in this result
-                    # only. We deliberately do NOT write last_status='abandoned'
-                    # into updated_cfg — storage keeps last_status='failed'
-                    # (which is still the true storage state), and the next
-                    # cycle's abandon check re-evaluates from failed_since +
-                    # the current Imports_Failure_Abandon_Hours setting.
-                    # server.py mirrors this derivation when serving the
-                    # imports list so the dashboard sees the abandoned state.
-                    per_import_results[iid] = {
-                        'import_id'  : iid,
-                        'status'     : 'abandoned',
-                        'updated_cfg': dict(import_cfg),
-                        'parsed'     : [],
-                        'new'        : [],
-                        'refreshed'  : [],
-                        'orphans'    : [],
-                        'epg_pairs' : [],
-                        'epg_id_map': {},
-                        'error'      : None,
-                    }
-                    continue
-
-                # 2) Normal gate (with failure-aware effective interval).
-                # When the import is in a consecutive-failure run, derive a
-                # shorter retry interval from the configured curve. Capped at
-                # rim*60 so operator's ceiling is honored.
-                if not force_active and rim > 0 and last > 0:
-                    effective_gate_sec = rim * 60
-                    if last_status == 'failed' and fail_count > 0:
-                        effective_gate_sec = computeRetryDelay(curve, fail_count, rim * 60)
-                    elif epg_fail_count > 0:
-                        # imports.56: the guide failed last time while the
-                        # channel list was fine — retry on the same curve.
-                        effective_gate_sec = computeRetryDelay(curve, epg_fail_count, rim * 60)
-                    elapsed = now - last
-                    # Defensive: 0 <= elapsed guards against negative values from
-                    # clock skew (NTP step backwards, system time set manually,
-                    # etc.) — never block a sync because of a misbehaving clock.
-                    if 0 <= elapsed < effective_gate_sec:
-                        if last_status == 'failed' and fail_count > 0:
-                            self.log('[%s] syncAll, retry gate: skipped (elapsed %ds < %ds backoff, fail_count=%d, curve=%s)'
-                                     % (iid, elapsed, effective_gate_sec, fail_count, curve), level=xbmc.LOGINFO)
-                        elif epg_fail_count > 0:
-                            self.log('[%s] syncAll, guide retry gate: skipped (elapsed %ds < %ds backoff, epg_fail_count=%d, curve=%s)'
-                                     % (iid, elapsed, effective_gate_sec, epg_fail_count, curve), level=xbmc.LOGINFO)
-                        else:
-                            self.log('[%s] syncAll, refresh-interval gate: skipped (elapsed %ds < %dm)'
-                                     % (iid, elapsed, rim), level=xbmc.LOGINFO)
-                        per_import_results[iid] = {
-                            'import_id'  : iid,
-                            'status'     : 'skipped',
-                            'updated_cfg': dict(import_cfg),
-                            'parsed'     : [],
-                            'new'        : [],
-                            'refreshed'  : [],
-                            'orphans'    : [],
-                            'epg_pairs' : [],
-                            'epg_id_map': {},
-                            'error'      : None,
-                        }
-                        continue
+            # madteevee (imports fork, imports.78): the per-import gate (the
+            # imports.25 / .27 / .28 / .43 / .56 / .59 / .69 / .70 checks) is
+            # _gateDecision, moved there unchanged -- the same checks, settings
+            # reads and log lines, in the same order -- so the hourly quiet-cycle
+            # check (importsDue) asks the very same rules without syncing.
+            decision, cfg_changed = self._gateDecision(import_cfg, existing_channels, force_scope,
+                                                       self._guideNeedsSelfHeal, self.log)
+            if decision in (GATE_SKIPPED, GATE_ABANDONED):
+                per_import_results[iid] = self._gatedResult(iid, import_cfg, decision)
+                continue
 
             res = self.syncOne(import_cfg, existing_channels, full_read=cfg_changed)
             # imports.69: record which settings this attempt acted on, for
@@ -3351,13 +3472,35 @@ class Imports(object):
         unreadable stop still counts). Linked replay history is now kept for
         up to 7 days, and a slice holding only past shows must not hide a
         missing guide.
+
+        madteevee (imports fork, imports.78): the checks are _selfHealDue's,
+        the guide scan _guideUnended's, unchanged. _selfHealDue is shared with
+        the hourly quiet-cycle check (importsDue), which asks it against the
+        coverage recorded from the last guide written instead of a loaded
+        guide. Only this method takes the self-heal slot
+        (_GUIDE_SELFHEAL_LAST): a dry check that took it would keep the full
+        cycle it starts from self-healing.
         """
+        now = time.time()
+        if not self._selfHealDue(import_cfg, existing_channels, now, self._guideUnended):
+            return False
+        _GUIDE_SELFHEAL_LAST[import_cfg.get('id')] = now
+        return True
+
+    def _selfHealDue(self, import_cfg, existing_channels, now, unended):
+        """madteevee (imports fork, imports.78): _guideNeedsSelfHeal's checks,
+        unchanged and in the same order (its "no guide data" check is now
+        _guideUnended's), without taking the self-heal slot:
+        True when the import is enabled and has a guide source and a live
+        channel, unended(import id, now) is False (no show of it that hasn't
+        ended at `now`: _guideUnended over the loaded guide, or
+        replay_helpers.cover_unended over a recorded coverage), its guide
+        cache holds a guide, and no self-heal for it in the last
+        GUIDE_SELFHEAL_MIN_INTERVAL_SEC. Writes nothing."""
         iid = import_cfg.get('id')
         if not iid or not import_cfg.get('enabled', True):
             return False
         if not (import_cfg.get('epg_url') or import_cfg.get('epg_path')):
-            return False
-        if self.xmltv is None:
             return False
         if not any(c.get('import_source') == iid
                    and c.get('enabled', True)
@@ -3365,21 +3508,26 @@ class Imports(object):
                    and not c.get('unallocated')
                    for c in (existing_channels or [])):
             return False
-        suffix = '@%s' % iid
-        now = time.time()
-        for p in (self.xmltv.XMLTVDATA.get('programmes') or []):
-            ch = p.get('channel')
-            if isinstance(ch, str) and ch.endswith(suffix):
-                stop = replay_helpers.xmltv_to_epoch(p.get('stop'))
-                if stop is None or stop > now:
-                    return False
+        if unended(iid, now):
+            return False
         if not self._hasCachedGuide(iid):
             return False
         last = _GUIDE_SELFHEAL_LAST.get(iid)
         if last and 0 <= now - last < GUIDE_SELFHEAL_MIN_INTERVAL_SEC:
             return False
-        _GUIDE_SELFHEAL_LAST[iid] = now
         return True
+
+    def _guideUnended(self, iid, now):
+        """madteevee (imports fork, imports.78): _guideNeedsSelfHeal's guide
+        scan (imports.59, S11), unchanged: True when the guide data about to be
+        written (self.xmltv) holds a show of the import that hasn't ended at
+        `now`, or one whose stop can't be read (replay_helpers.slice_unended,
+        the rule the quiet-cycle check's coverage uses too). Also True with no
+        guide data (self.xmltv None), so that no self-heal is asked for then,
+        as before."""
+        if self.xmltv is None:
+            return True
+        return replay_helpers.slice_unended(self.xmltv.XMLTVDATA.get('programmes') or [], iid, now)
 
     def _linksFileState(self, import_cfg, existing_channels):
         """imports.59 (S17) / imports.70 (c): (True, state) for an import that

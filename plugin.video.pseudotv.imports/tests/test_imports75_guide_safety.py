@@ -399,10 +399,18 @@ def _chkimports(monkeypatch, m3u_failed=False, xml_failed=False):
     props = _Props()
     chk = compile_method('tasks.py', 'Tasks', 'chkImports', PROPERTIES=props, Channels=Chans, xbmc=xbmc,
                          set_kick=set_kick, M3UFLEPATH=globals_mod.M3UFLEPATH, XMLTVFLEPATH=globals_mod.XMLTVFLEPATH,
-                         render_m3u=lambda data: b'M3U', render_xmltv=lambda data: b'<tv/>',
+                         render_m3u=lambda data: b'M3U', render_xmltv=lambda data, refused=None: b'<tv/>',
                          write_atomic=write_atomic, GUIDE_SIZE_LIMIT=renderers.GUIDE_SIZE_LIMIT)
     log = Log()
-    me = types.SimpleNamespace(service=None, log=log, _keepImportsKick=lambda scope: calls['kept'].append(scope))
+    # imports.78 (a deliberate edit): chkImports asks its quiet-hour check (Tasks._importsCycle) before loading the
+    # files, and reports the end of a full cycle (Tasks._importsCycleDone, with whether both files were written and
+    # the programmes the guide writer refused, which render_xmltv collects in its `refused` list). Here the check
+    # always answers "do the full work" (the kick 'all' always does), and each end is recorded.
+    calls['done'] = []
+    me = types.SimpleNamespace(service=None, log=log, _keepImportsKick=lambda scope: calls['kept'].append(scope),
+                               _importsCycle=lambda channels, force_scope: 'a full cycle',
+                               _importsCycleDone=lambda cycle, xmltv, written, refused: calls['done'].append(
+                                   (cycle, written)))
     chk(me, None, 'all')
     return calls, props, log, globals_mod
 

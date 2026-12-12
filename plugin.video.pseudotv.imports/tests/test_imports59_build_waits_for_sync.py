@@ -429,6 +429,10 @@ def _run_chkimports(monkeypatch, builder_states, force_scope=None, pending_kick=
         service = None
         lines = []
         def log(self, msg, level=xbmc.LOGDEBUG): self.lines.append((msg, level))
+        # imports.78 (a deliberate edit): chkImports asks its quiet-hour check (Tasks._importsCycle) inside its own
+        # flag, after the Builder re-check and before the guide files are loaded. Here it always answers "do the full
+        # work" (a snapshot, not None), so a cycle that gets past the re-check goes on to load them, as before.
+        def _importsCycle(self, channels, force_scope): return 'a full cycle'
     if re.search(r"\n    def _keepImportsKick\(", tasks_src):
         helper_src = textwrap.dedent(_method(tasks_src, '_keepImportsKick'))
         _Self._keepImportsKick = _shipped_function(helper_src, '_keepImportsKick', namespace)

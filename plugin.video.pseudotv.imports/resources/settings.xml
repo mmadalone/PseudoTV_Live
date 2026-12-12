@@ -198,6 +198,28 @@
                     </constraints>
                     <control type="spinner" format="string"/>
                 </setting>
+                <!-- madteevee (imports fork, imports.78): an auto-sync that finds nothing can have
+                     changed skips loading, syncing and rewriting the playlist and the guide
+                     (Tasks._importsCycle); the full work still runs at least this often, in hours
+                     (checks_helpers.full_refresh_seconds: 1-12, default 3). Hidden while auto-sync
+                     is off: every sync is then asked for, and always does the full work. -->
+                <setting id="Imports_Full_Refresh_Hours" type="integer" label="30916" help="33962" parent="Imports_Sync_Interval_Minutes">
+                    <level>0</level>
+                    <default>3</default>
+                    <constraints>
+                        <minimum>1</minimum>
+                        <step>1</step>
+                        <maximum>12</maximum>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="visible">
+                            <condition operator="!is" setting="Imports_Sync_Interval_Minutes">0</condition>
+                        </dependency>
+                    </dependencies>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                    </control>
+                </setting>
                 <!-- imports.28: failure-aware retry curve. When an import
                      hits last_status='failed', the per-import gate switches
                      from the full refresh_interval_min to a shorter backoff

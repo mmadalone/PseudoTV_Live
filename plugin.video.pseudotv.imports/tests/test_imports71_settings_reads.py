@@ -138,10 +138,14 @@ def test_the_settings_come_from_settings_xml():
     """K8. Types and defaults are the add-on's own (Kodi's parser skips the commented-out ones).
 
     imports.76 (a deliberate edit): 117 settings, two more integers: Guide_Check_Interval (default 1) and
-    Library_Check_Mode (default 0), the guide check and the library check (it was 115, integer 35)."""
+    Library_Check_Mode (default 0), the guide check and the library check (it was 115, integer 35).
+
+    imports.78 (a deliberate edit): 118 settings, one more integer: Imports_Full_Refresh_Hours (default 3), the
+    auto-sync's full refresh interval (it was 117, integer 37)."""
     kinds = collections.Counter(kind for kind, _default in SETTING_TYPES.values())
-    assert len(SETTING_TYPES) == 117 and kinds == {'boolean': 43, 'integer': 37, 'string': 18, 'action': 13,
+    assert len(SETTING_TYPES) == 118 and kinds == {'boolean': 43, 'integer': 38, 'string': 18, 'action': 13,
                                                    'list[addon]': 5, 'path': 1}
+    assert SETTING_TYPES['Imports_Full_Refresh_Hours'] == ('integer', '3')
     assert SETTING_TYPES['Enable_Executor'] == ('boolean', 'true') and SETTING_TYPES['RPC_Wait'] == ('integer', '300')
     assert SETTING_TYPES['Cache_MEM_Limit'] == ('integer', '5')
     assert SETTING_TYPES['Guide_Check_Interval'] == ('integer', '1') and SETTING_TYPES['Library_Check_Mode'] == ('integer', '0')

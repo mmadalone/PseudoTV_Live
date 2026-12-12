@@ -99,6 +99,8 @@ TEST_FILES = ('test_imports76_guide_read.py', 'test_imports76_guide_attrs.py', '
               'test_imports76_docs.py')
 # The two settings imports.76 adds; the 115 others hash as at imports.70-75.
 NEW_SETTINGS = ('Guide_Check_Interval', 'Library_Check_Mode')
+# imports.78 (a deliberate edit): the setting imports.78 adds, left out of this release's hashes (see the test).
+IMPORTS78_SETTINGS = ('Imports_Full_Refresh_Hours',)
 # The strings imports.76 adds (30912-30915, 33960, 33961) or rewrites (33902, 33923).
 NEW_STRINGS = ('30912', '30913', '30914', '30915', '33960', '33961', '33902', '33923')
 
@@ -467,9 +469,13 @@ def test_the_counts_in_the_docs_agree():
 def test_the_settings_are_the_two_new_ones():
     """imports.76 adds Guide_Check_Interval and Library_Check_Mode and changes no other setting: the (id, type,
     default) of each of the 117 settings hash as here, and the 115 others as at imports.70-75, so a rollback needs no
-    settings migration (imports.75 ignores the two new ids)."""
+    settings migration (imports.75 ignores the two new ids).
+
+    imports.78 (a deliberate edit): imports.78 adds Imports_Full_Refresh_Hours (IMPORTS78_SETTINGS); it is left out
+    of both hashes, so this release's 117 and the 115 others still hash as they did."""
     rows, others = [], []
     for node in _settings().iter('setting'):
+        if node.get('id') in IMPORTS78_SETTINGS: continue
         default = node.find('default')
         row = '%s|%s|%s' % (node.get('id'), node.get('type'), (default.text or '') if default is not None else '')
         rows.append(row)

@@ -100,6 +100,13 @@ def test_syncAll_has_per_import_interval_gate():
       - checks `not force_active` before applying the gate
       - has a defensive `0 <= elapsed` clock-skew guard
       - skips via `continue` (does NOT call syncOne for gated imports)
+
+    imports.78 (a deliberate edit): the per-import gate moved, unchanged,
+    from syncAll's loop into Imports._gateDecision (shared with the hourly
+    quiet-cycle check, Imports.importsDue). The gate's patterns are now read
+    in _gateDecision; syncAll must call it and still skip syncOne via
+    `continue` for a gated import, whose result has status 'skipped'
+    (GATE_SKIPPED, the status _gatedResult records).
     """
     src = _read(os.path.join(LIB, 'imports.py'))
 
@@ -109,6 +116,11 @@ def test_syncAll_has_per_import_interval_gate():
     end = src.find('\n    def ', start + 1)
     assert end != -1, "couldn't locate end of syncAll"
     body = src[start:end]
+    # imports.78 (a deliberate edit): the gate's own body.
+    g_start = src.find('def _gateDecision(self,')
+    assert g_start != -1, "_gateDecision not found"
+    g_end = src.find('\n    def ', g_start + 1)
+    gate = src[g_start:g_end]
 
     for needle, why in (
         ('refresh_interval_min',  "must read refresh_interval_min from import_cfg"),
@@ -116,9 +128,16 @@ def test_syncAll_has_per_import_interval_gate():
         ('force_active',          "imports.27: gate must use per-import `force_active` (replaces boolean `not force`)"),
         ('not force_active',      "gate must be guarded by `not force_active` so single-import kicks scope correctly"),
         ('0 <= elapsed',          "defensive clock-skew guard (negative elapsed shouldn't gate)"),
-        ("'skipped'",             "gated imports must record status='skipped'"),
-        ('continue',              "gate must skip syncOne via `continue` (not just status flag)"),
+        ('GATE_SKIPPED',          "gated imports must record status='skipped' (imports.78: GATE_SKIPPED)"),
         ('enabled',               "gate must respect `enabled` (disabled imports fall through to syncOne)"),
+    ):
+        assert needle in gate, (
+            "imports.py:_gateDecision missing required pattern %r — %s." % (needle, why)
+        )
+    assert re.search(r"^GATE_SKIPPED\s*=\s*'skipped'$", src, re.M), "GATE_SKIPPED must be the status 'skipped'"
+    for needle, why in (
+        ('self._gateDecision(',   "imports.78: syncAll must ask the shared gate for each import"),
+        ('continue',              "gate must skip syncOne via `continue` (not just status flag)"),
     ):
         assert needle in body, (
             "imports.py:syncAll missing required pattern %r — %s." % (needle, why)

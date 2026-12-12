@@ -602,9 +602,19 @@ class XMLTVS(object):
         return channels_known, import_slugs, live_channel_ids, keep_days
 
 
-    def cleanChannels(self, channels: list=[], programmes: list=[], opt='PROGRAMMES') -> list: # remove stations with no guidedata
-        stations    = list(set([program.get('channel') for program in programmes]))
-        tmpChannels = [channel for station in stations for channel in channels if channel.get('id') == station]
+    def cleanChannels(self, channels: list=None, programmes: list=None, opt='PROGRAMMES') -> list: # remove stations with no guidedata
+        # madteevee (imports fork, imports.78): the original project's version
+        # (upstream 54f5a10b): keep the channels that have programmes, in the
+        # order they come (_saveLocked passes them sorted), with one set lookup
+        # each. The old list walked a set of the programmes' channel ids, so the
+        # guide's channel order followed Python's string hashing, which differs
+        # in every Kodi run: the same guide was written in another order after
+        # each restart. A channel with no id is no longer kept (its programmes
+        # can't be placed and are never written). No mutable defaults.
+        if channels is None:   channels   = []
+        if programmes is None: programmes = []
+        station_ids = {program.get('channel') for program in programmes if program.get('channel')}
+        tmpChannels = [channel for channel in channels if channel.get('id') in station_ids]
         self.log('cleanChannels [%s], before = %s, after = %s'%(opt,len(channels),len(tmpChannels)))
         return tmpChannels
 

@@ -87,10 +87,19 @@ def test_syncAll_gate_uses_force_scope_per_import():
     `force_scope == 'all'` AND `force_scope == import_cfg.get('id')`.
     Catches a regression where someone reverts to a simple
     `not force_scope` check, which would treat 'all' and '<id>' as just
-    'truthy' and bypass for everyone again."""
+    'truthy' and bypass for everyone again.
+
+    imports.78 (a deliberate edit): the gate moved, unchanged, from syncAll's
+    loop into Imports._gateDecision, which syncAll calls with its
+    force_scope; the patterns are read there."""
     src = _read(os.path.join(LIB, 'imports.py'))
 
     start = src.find('def syncAll(self,')
+    assert start != -1
+    end = src.find('\n    def ', start + 1)
+    assert 'self._gateDecision(import_cfg, existing_channels, force_scope,' in src[start:end], (
+        "imports.78: syncAll must pass its force_scope to the shared gate")
+    start = src.find('def _gateDecision(self,')
     assert start != -1
     end = src.find('\n    def ', start + 1)
     body = src[start:end]

@@ -2586,6 +2586,12 @@ msgctxt "#30915"
 msgid "On a timer"
 msgstr ""
 
+# madteevee imports fork, imports.78: the full refresh interval of the auto-sync (settings.xml, Imports).
+
+msgctxt "#30916"
+msgid "Full refresh at least every (hours)"
+msgstr ""
+
 msgctxt "#33900"
 msgid "When enabled, pseudotv's Min Days, Max Days and OSD Timer stop auto-syncing from Kodi's PVR settings every hour. Required to set Max Days higher than Kodi's epg.futuredaystodisplay. NOTE: After changing Max Days, restart Kodi for downstream caches to pick up the new value."
 msgstr ""
@@ -2837,4 +2843,10 @@ msgstr ""
 
 msgctxt "#33961"
 msgid "When the add-on refreshes its list of your library (the shows, genres, studios and playlists the Channel Manager offers for Autotune and Predefined channels). 'When the library changes': after Kodi finishes updating or cleaning the library, and when you choose Rebuild Library (choose it after making a new smart playlist). 'On a timer': when Kodi starts, then every few hours. Your channels' guides are kept filled by the guide check either way."
+msgstr ""
+
+# madteevee imports fork, imports.78: help for the full refresh interval.
+
+msgctxt "#33962"
+msgid "When an auto-sync finds that nothing can have changed (no import due, no change to your channels, no refresh asked for), it skips re-reading and rewriting the channel and guide files. They are still read and rewritten at least this often, which also clears old shows from the guide. 1 to 12 hours. Default 3."
 msgstr ""

@@ -107,6 +107,19 @@ def _own_logo_target():
     return logo_host, port_set(logo_host, tcp_port)
 
 
+def render_inputs():
+    """madteevee (imports fork, imports.78): what render_m3u and render_xmltv
+    read besides the data they are given and the clock (the guide's header
+    date): the Remote_Host and the logo ports of _own_logo_target (render_m3u's
+    header names the same Remote_Host), as (host, sorted ports). The hourly
+    imports cycle (tasks.py Tasks._importsCycle) skips its renders only while
+    this is what the last full cycle saw; everything else they read is a
+    constant of the add-on (test_imports78_quiet_cycle keeps that list
+    complete). Never raises."""
+    logo_host, logo_ports = _own_logo_target()
+    return logo_host, tuple(sorted(logo_ports))
+
+
 def _repoint_channel_icons(channel, logo_host, logo_ports):
     """imports.58: a guide <channel> whose <icon> is one of the addon's own
     cached-logo links, re-pointed at the current host. Returns `channel`
@@ -289,7 +302,7 @@ def render_m3u(m3udata):
     return ''.join(out)
 
 
-def render_xmltv(xmltvdata):
+def render_xmltv(xmltvdata, refused=None):
     """Build XMLTV file content from in-memory XMLTVDATA. Pure function.
 
     Uses xmltv.Writer (low-level format library). Returns bytes.
@@ -305,6 +318,13 @@ def render_xmltv(xmltvdata):
     are re-pointed at the current host (imports.58 — the same imports.56
     rule render_m3u applies to tvg-logo; since imports.58 the guide carries
     such links for operator-set logos).
+
+    madteevee (imports fork, imports.78): `refused`, when a list, gets each
+    programme the guide writer refused (xmltv.Writer.addProgramme raised: no
+    title, a rating without a value...), which the file then doesn't hold.
+    chkImports' quiet-hour record (tasks.py Tasks._importsCycleDone) leaves
+    them out of its guide coverage, as it leaves out what _placeable refuses.
+    The content returned is the same either way.
     """
     import xmltv as _xmltv_lib
     # madteevee (imports fork): refuse to render empty XMLTVDATA.
@@ -348,6 +368,8 @@ def render_xmltv(xmltvdata):
             try: writer.addProgramme(prog)
             except Exception as e:
                 _log('render_xmltv, addProgramme skip [%s]: %s' % (prog.get('channel'), e), xbmc.LOGDEBUG)
+                if refused is not None:
+                    refused.append(prog)   # imports.78: not in the file (see the docstring)
         if unplaceable:
             _log('render_xmltv, skipped %d programmes without a start, stop or channel' % (unplaceable,),
                  xbmc.LOGWARNING)

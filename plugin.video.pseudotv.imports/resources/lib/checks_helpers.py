@@ -45,6 +45,7 @@
 # Every caller passes its own PROPERTIES object (kodi.Properties: setPropTimer /
 # getPropTimer / clrPropTimer put the add-on id in front of the key), and the
 # tests pass a fake.
+import collections   # madteevee (imports fork, imports.78): ImportsCycle, the quiet-hour record
 import clock_helpers
 
 # hours: the longest guide check interval (the settings slider's maximum);
@@ -154,3 +155,54 @@ def queued_build_ids(packages):
         for citem in channels:
             if isinstance(citem, dict) and citem.get('id'): ids.add(citem['id'])
     return ids
+
+
+# madteevee (imports fork, imports.78): the hourly imports cycle's quiet-hour
+# check (Tasks._importsCycle). Every Imports_Sync_Interval_Minutes (60 on the
+# box) Tasks.chkImports loaded the whole guide, ran the sync and rewrote the
+# playlist, the guide and channels.json, while most hours no import was due
+# (each refreshes every 10 hours) and only old shows ageing out changed. A cycle
+# is now skipped, before anything is loaded, when nothing it reads can have
+# changed since the last complete full cycle of this service run: no kick,
+# within Imports_Full_Refresh_Hours of that cycle, channels.json the same (its
+# import entries without their sync results), the holiday and the render inputs
+# the same, the three files the same, and no import due (Imports.importsDue).
+# The full work still runs at least every Imports_Full_Refresh_Hours, which also
+# lets old shows age out of the guide.
+
+# hours: Imports_Full_Refresh_Hours' default, and the settings slider's range
+FULL_REFRESH_DEFAULT_H = 3
+FULL_REFRESH_MIN_H     = 1
+FULL_REFRESH_MAX_H     = 12
+
+# two Window(10000) properties for the live checks only (<ADDON_ID>.<key>,
+# through setPropTimer; the add-on writes them and never reads them): the epoch
+# of the last complete full cycle (the record's `at`, the cycle's start) and of
+# the last skipped one
+IMPORTS_LAST_FULL_KEY = 'chkImports.lastFull'
+IMPORTS_LAST_SKIP_KEY = 'chkImports.lastSkip'
+
+# The quiet-hour record, kept on the Tasks instance (memory only: a restart loses
+# it, so the first cycle of a service run is a full one). A cycle's snapshot has
+# files and cover None; the record, set only when both files were written, has
+# them:
+#   at          the cycle's start (epoch seconds): the interval runs from it
+#   channels    importcfg_helpers.channels_key of channels.json as the cycle
+#               read it, before the load (None: it couldn't be made)
+#   inputs      (holiday name, renderers.render_inputs()) at the cycle's start
+#               (None: they couldn't be read)
+#   import_ids  the import ids in channels.json (the cover's keys)
+#   files       Tasks._importsFileStates() just after the writes
+#   cover       replay_helpers.guide_cover of the guide data just written
+ImportsCycle = collections.namedtuple('ImportsCycle', ('at', 'channels', 'inputs', 'import_ids', 'files', 'cover'))
+
+
+def full_refresh_seconds(value):
+    """Imports_Full_Refresh_Hours' `value` (hours) in seconds: the longest a
+    cycle may be skipped after the last complete full one. A failed read
+    (None), 0 or anything that is not a whole number gives the default, 3
+    hours; below 1 gives 1, above 12 gives 12 (the slider's range)."""
+    try: hours = int(value or 0)
+    except (TypeError, ValueError): hours = 0
+    if hours == 0: hours = FULL_REFRESH_DEFAULT_H
+    return min(max(hours, FULL_REFRESH_MIN_H), FULL_REFRESH_MAX_H) * 3600

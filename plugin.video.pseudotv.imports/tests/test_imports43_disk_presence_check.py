@@ -106,9 +106,16 @@ def test_imports_py_isDiskMissing_uses_m3u_min_bytes_threshold():
 def test_imports_py_syncAll_gate_invokes_isDiskMissing():
     """The syncAll gate body must call `_isDiskMissing` to set
     `force_active=True` on disk-missing. Catches regression where the
-    check is silently dropped from the gate."""
+    check is silently dropped from the gate.
+
+    imports.78 (a deliberate edit): the gate moved, unchanged, from syncAll's
+    loop into Imports._gateDecision, which syncAll calls; it is read there."""
     src = _read(os.path.join(LIB, 'imports.py'))
     start = src.find('def syncAll(self,')
+    assert start != -1
+    end = src.find('\n    def ', start + 1)
+    assert 'self._gateDecision(' in src[start:end], "imports.78: syncAll must ask the shared gate"
+    start = src.find('def _gateDecision(self,')
     assert start != -1
     end = src.find('\n    def ', start + 1)
     body = src[start:end]
@@ -124,9 +131,13 @@ def test_imports_py_syncAll_gate_invokes_isDiskMissing():
 def test_imports_py_syncAll_gate_reads_disk_presence_scope_setting():
     """The gate must read `Imports_Disk_Presence_Scope` per cycle so
     operator config changes take effect on the next sync, not next
-    Kodi restart."""
+    Kodi restart.
+
+    imports.78 (a deliberate edit): read in Imports._gateDecision, where the
+    gate moved unchanged (syncAll calls it for each import)."""
     src = _read(os.path.join(LIB, 'imports.py'))
-    start = src.find('def syncAll(self,')
+    start = src.find('def _gateDecision(self,')
+    assert start != -1
     end = src.find('\n    def ', start + 1)
     body = src[start:end]
     assert "'Imports_Disk_Presence_Scope'" in body or '"Imports_Disk_Presence_Scope"' in body, (

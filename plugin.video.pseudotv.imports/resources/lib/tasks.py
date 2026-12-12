@@ -34,6 +34,12 @@ import replay_helpers
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
 from kick_helpers   import KICK_LOCK, KICK_LOCK_TIMEOUT, set_kick # madteevee (imports fork, imports.69): the kick's read / check / clear under one lock
 import checks_helpers # madteevee (imports fork, imports.76): the guide check and the library check
+# madteevee (imports fork, imports.78): the hourly imports cycle's quiet-hour check
+# (Tasks._importsCycle): the channels.json key, the render inputs and the guide
+# coverage rule (renderers._placeable), and the show pictures file's name.
+import importcfg_helpers
+import picture_helpers
+import renderers
 
 from context_create import _auto
 
@@ -51,7 +57,12 @@ class Tasks(object):
     citems  = []
     cache   = SETTINGS.cache
     cacheDB = SETTINGS.cacheDB
-    
+    # madteevee (imports fork, imports.78): the quiet-hour record of the last
+    # complete full imports cycle (checks_helpers.ImportsCycle), or None. Only
+    # the imports thread reads or sets it (_importsCycle, _importsCycleDone); a
+    # new service run starts without one, so its first cycle is a full one.
+    _importsLastFull = None
+
     def __init__(self, service):
         self.service = service
         self.jsonRPC = service.jsonRPC
@@ -1050,6 +1061,13 @@ class Tasks(object):
                     self.log('chkImports, deferred (Builder.buildChannels running)', xbmc.LOGINFO)
                     self._keepImportsKick(force_scope)
                     return
+                # madteevee (imports fork, imports.78): the quiet-hour check, before
+                # anything is loaded: None when nothing this cycle reads can have
+                # changed since the last complete full cycle (no load, sync, render
+                # or write then); else this cycle's snapshot, for the record below.
+                cycle = self._importsCycle(channels, force_scope)
+                if cycle is None:
+                    return
                 # writable=False: we'll do our OWN atomic write below.
                 # XMLTVS.__del__ would otherwise try _save() on GC (unreliable
                 # timing) AND _save itself is wrapped in @debounceit which
@@ -1079,6 +1097,11 @@ class Tasks(object):
                 # bypass for that import only (others still gate).
                 results = Imports(channels=channels, m3u=m3u, xmltv=xmltv,
                                   service=self.service).syncAll(force_scope=force_scope)
+                # madteevee (imports fork, imports.78): nothing below reads the
+                # per-import results, which hold each synced import's parsed data
+                # (about 107 MB for Movistar+): let them go before the renders add
+                # their own peak, instead of when chkImports returns.
+                del results
                 # Atomic write under WRITER_LOCK. imports.13: writes go through
                 # the module-level renderers (consolidates the duplicated
                 # render that used to live in m3u._save / xmltvs._save).
@@ -1090,17 +1113,26 @@ class Tasks(object):
                                + len(m3u.M3UDATA.get('recordings') or []))
                 channel_count = (len(xmltv.XMLTVDATA.get('channels')   or [])
                                + len(xmltv.XMLTVDATA.get('recordings') or []))
+                # imports.78: what each write_atomic returned (True only when the
+                # file was replaced), for the quiet-hour record.
+                m3u_written = xml_written = False
                 _m3u = render_m3u(m3u.M3UDATA)
                 if _m3u is not None:
-                    write_atomic(M3UFLEPATH, _m3u, channel_count=station_count)
+                    m3u_written = write_atomic(M3UFLEPATH, _m3u, channel_count=station_count)
                 else:
                     self.log('chkImports, skipped M3U write — empty M3UDATA (would wipe disk M3U)', xbmc.LOGWARNING)
-                _xml = render_xmltv(xmltv.XMLTVDATA)
+                # imports.78: the programmes the guide writer refuses (render_xmltv
+                # leaves them out of the file), for the quiet-hour record.
+                xml_refused = []
+                _xml = render_xmltv(xmltv.XMLTVDATA, refused=xml_refused)
                 if _xml is not None:
                     # imports.75: the guide's own size limit (renderers.GUIDE_SIZE_LIMIT).
-                    write_atomic(XMLTVFLEPATH, _xml, channel_count=channel_count, size_limit=GUIDE_SIZE_LIMIT)
+                    xml_written = write_atomic(XMLTVFLEPATH, _xml, channel_count=channel_count,
+                                               size_limit=GUIDE_SIZE_LIMIT)
                 else:
                     self.log('chkImports, skipped XML write — empty XMLTVDATA (would produce corrupt self-closing root)', xbmc.LOGWARNING)
+                # imports.78: the record is kept only when both files were written.
+                self._importsCycleDone(cycle, xmltv, m3u_written is True and xml_written is True, xml_refused)
                 del xmltv
                 del m3u
                 del channels
@@ -1116,8 +1148,158 @@ class Tasks(object):
             # operator-initiated and infrequent, so race window is acceptable.
         except Exception as e:
             self.log('chkImports, failed! %s'%(e), xbmc.LOGERROR)
-        
-        
+
+
+    # madteevee (imports fork, imports.78): the quiet-hour check (checks_helpers
+    # tells why). Every hour chkImports loaded the whole guide (about 92 MB of data
+    # for the box's 44 MB file), ran the sync and rewrote the playlist, the guide
+    # and channels.json, also when no import was due, which is most hours. A cycle
+    # is now skipped before anything is loaded when nothing it reads can have
+    # changed since the last complete full cycle; a full cycle still runs at least
+    # every Imports_Full_Refresh_Hours, at every kick, and whenever an import is
+    # due by the sync's own gate (Imports.importsDue asks it without syncing).
+    def _importsCycle(self, channels, force_scope):
+        """madteevee (imports fork, imports.78): chkImports' quiet-hour check,
+        asked inside its 'Imports.syncAll' flag before the playlist and the
+        guide are loaded. `channels` is the cycle's own Channels(writable=True)
+        copy, untouched so far. Returns None when the cycle is skipped (no
+        load, sync, commit, render or write: the files stay as the last full
+        cycle wrote them), else this cycle's snapshot (checks_helpers.
+        ImportsCycle with files and cover None) for _importsCycleDone, after
+        clearing the record, so a full cycle that doesn't end with both files
+        written leaves none. One LOGINFO line either way: the skip, or why
+        this cycle does the full work. Its checks never raise: one that fails
+        gives a full cycle."""
+        at  = time.time()
+        rec = self._importsLastFull
+        try:
+            from seasonal import Seasonal
+            try:
+                inputs = (Seasonal().getHoliday().get('name'), renderers.render_inputs())
+            except Exception as e:
+                self.log('chkImports, the holiday or the render inputs could not be read: %s' % (e,), xbmc.LOGWARNING)
+                inputs = None
+            import_ids = sorted({cfg.get('id') for cfg in (channels.getImports() or [])
+                                 if isinstance(cfg, dict) and isinstance(cfg.get('id'), str) and cfg.get('id')})
+            snap = checks_helpers.ImportsCycle(at=at, channels=importcfg_helpers.channels_key(channels.channelDATA),
+                                               inputs=inputs, import_ids=tuple(import_ids), files=None, cover=None)
+            try: hours = SETTINGS.getSettingInt('Imports_Full_Refresh_Hours')
+            except Exception: hours = None   # a read during Kodi's settings reload raises (imports.71): the default
+            interval = checks_helpers.full_refresh_seconds(hours)
+            reason   = self._importsFullReason(snap, rec, force_scope, channels, interval)
+            level    = xbmc.LOGINFO
+        except Exception as e:
+            snap   = checks_helpers.ImportsCycle(at, None, None, (), None, None)
+            reason = 'the check failed (%s)' % (e,)
+            level  = xbmc.LOGWARNING
+        if reason is None:
+            age = int(at - rec.at)
+            self.log('chkImports, skipped: nothing can have changed since the full cycle %d min ago (full cycle again '
+                     'within %d min)' % (age // 60, -(-(interval - age) // 60)), xbmc.LOGINFO)
+            PROPERTIES.setPropTimer(checks_helpers.IMPORTS_LAST_SKIP_KEY, int(at))
+            return None
+        self._importsLastFull = None
+        self.log('chkImports, full cycle: %s' % (reason,), level)
+        return snap
+
+
+    def _importsFullReason(self, snap, rec, force_scope, channels, interval):
+        """madteevee (imports fork, imports.78): why this cycle must do the
+        full work, or None when it may be skipped. The checks, in this order
+        (the first that fails gives the reason): no kick; a record (rec, the
+        last complete full cycle of this service run); that cycle started less
+        than `interval` seconds ago (and not in the future: a clock that went
+        back means a full cycle); channels.json the same, sync results left
+        out (snap.channels); the holiday and the render inputs the same; the
+        playlist, the guide and the show pictures file the same on disk (any
+        other writer replaces them); and no import due by the sync's own gate,
+        asked as a dry run (Imports.importsDue: no kick, nothing synced or
+        logged, the guide self-heal against rec.cover)."""
+        if force_scope:
+            return 'a refresh was asked for (%s)' % (force_scope,)
+        if rec is None:
+            return 'no complete full cycle yet in this service run'
+        age = snap.at - rec.at
+        if age < 0:
+            return 'the clock went back since the last full cycle'
+        if age >= interval:
+            return 'the last full cycle was %d min ago (one at least every %d h)' % (age // 60, interval // 3600)
+        if snap.channels is None:
+            return 'channels.json could not be checked'
+        if snap.channels != rec.channels:
+            return 'channels.json changed'
+        if snap.inputs is None or snap.inputs != rec.inputs:
+            return 'the holiday or the add-on address changed'
+        files = self._importsFileStates()
+        if files is None or files != rec.files:
+            return 'the playlist, the guide or the show pictures file changed on disk'
+        from imports import Imports
+        due = Imports(channels=channels, service=self.service).importsDue(rec.cover)
+        if due:
+            return 'an import is due (%s)' % (', '.join(iid or '(no id)' for iid in due),)
+        return None
+
+
+    def _importsFileStates(self):
+        """madteevee (imports fork, imports.78): (st_ino, st_size, st_mtime_ns)
+        of pseudotv.m3u, pseudotv.xml and show_pictures.json (None for a
+        missing file), the files a full cycle reads besides channels.json.
+        Every writer replaces a file (write_atomic, FileAccess.setJSON:
+        os.replace), so the inode alone shows another writer even within the
+        same second and size. None when one of them is not a local file or
+        can't be checked: then no record is kept and every cycle does the full
+        work. os.stat on the real path (FileAccess._localPath), never
+        xbmcvfs.Stat, which can wedge this thread for minutes during playback
+        (see chkImports)."""
+        states = []
+        for path in (M3UFLEPATH, XMLTVFLEPATH, os.path.join(CACHE_LOC, picture_helpers.VERDICTS_FILE)):
+            real = FileAccess._localPath(path)
+            if real is None:
+                return None
+            try:
+                found = os.stat(real)
+            except FileNotFoundError:
+                states.append(None)
+                continue
+            except OSError:
+                return None
+            states.append((found.st_ino, found.st_size, found.st_mtime_ns))
+        return tuple(states)
+
+
+    def _importsCycleDone(self, cycle, xmltv, written, refused=()):
+        """madteevee (imports fork, imports.78): the end of a full cycle, after
+        both writes. `written`: both write_atomic calls returned True. Only
+        then is the record kept: `cycle` (its `at` is the cycle's start, so
+        the interval runs from it) with the file states just after the writes
+        and the guide coverage (replay_helpers.guide_cover of the guide data
+        just written, keeping what render_xmltv wrote: renderers._placeable,
+        minus `refused`, the programmes the guide writer refused), which
+        importsDue's self-heal check reads instead of the guide. A failed
+        write, a render that gave nothing, a load or sync failure (chkImports
+        never gets here) leave none: the next cycle does the full work. So
+        does a playlist or guide gone again by the time it is checked (another
+        writer took it away): a missing file would match a missing file at
+        every later check."""
+        if cycle is None or not written:
+            return
+        try:
+            files = self._importsFileStates()
+            refused_ids = frozenset(id(programme) for programme in refused or ())
+
+            def _written(programme):
+                return renderers._placeable(programme) and id(programme) not in refused_ids
+            cover = replay_helpers.guide_cover(xmltv.XMLTVDATA.get('programmes') or [], cycle.import_ids,
+                                               keep=_written)
+        except Exception as e:
+            self.log('chkImports, no quiet-hour record (%s): the next cycle does the full work' % (e,), xbmc.LOGWARNING)
+            return
+        if files is None or files[0] is None or files[1] is None:
+            return
+        self._importsLastFull = cycle._replace(files=files, cover=cover)
+        PROPERTIES.setPropTimer(checks_helpers.IMPORTS_LAST_FULL_KEY, int(cycle.at))
+
+
     def _filterChannelsNeedingBuild(self, channels):
         # madteevee: pre-filter for chkChannels. Returns subset of channels
         # that actually need a build, so Builder.buildChannels isn't invoked

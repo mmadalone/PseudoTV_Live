@@ -541,13 +541,16 @@ def test_other_changes_leave_the_timer(monkeypatch):
 def test_the_new_module_is_pure_and_python38():
     """checks_helpers.py: standard library and clock_helpers only (no Kodi module, no add-on module with I/O), Python
     3.8 syntax and APIs, no '|' operator (the BITOR rule), and it names its release. Fails on imports.75: no such
-    module."""
+    module.
+
+    imports.78 (a deliberate edit): the module also imports collections (standard library) for the quiet-hour record,
+    checks_helpers.ImportsCycle (a namedtuple)."""
     from test_imports63_clock import py39_api_leaks
     from test_imports69_importcfg_helpers import bitor_lines
     text, tree = lib_source('checks_helpers.py')
     imported = sorted({a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} |
                       {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)})
-    assert imported == ['clock_helpers']
+    assert imported == ['clock_helpers', 'collections']
     assert py39_api_leaks(text) == [] and bitor_lines(text) == []
     assert 'madteevee (imports fork, imports.76)' in text
 
