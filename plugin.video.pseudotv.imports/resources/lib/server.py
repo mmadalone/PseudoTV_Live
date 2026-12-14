@@ -125,8 +125,16 @@ def _epg_prewarm_loop():
     poll itself is cheap (one stat() call). The actual parse only happens when
     mtime moves.
     """
+    # madteevee (imports fork, imports.79): the loop ends when Kodi closes. It slept with
+    # time.sleep(30) in a `while True`, so it never ended: Kodi waits for every thread a script
+    # started, with no time limit (xbmc/interfaces/python/PythonInvoker.cpp:382-407), and its
+    # forced stop after 5 s (:481-534) never reached this one, so a clean quit (Kodi's Exit,
+    # a kill -TERM) hung for ever on 2026-12-14. Kodi's way (kodi.wiki "Service add-ons"): a
+    # Monitor, and waitForAbort instead of a sleep. Kodi wakes every Monitor of the script when
+    # it closes (XBPython.cpp:585-601); made here, in the thread that waits on it.
+    monitor = MONITOR()
     last_mtime = 0
-    while True:
+    while not monitor.abortRequested():
         try:
             xml_real = FileAccess.translatePath(XMLTVFLEPATH)
             try:    mtime = int(os.path.getmtime(xml_real))
@@ -136,7 +144,7 @@ def _epg_prewarm_loop():
                 _prewarm_epg_grid(mtime, window_h=4)
         except Exception:
             pass
-        time.sleep(30)
+        if monitor.waitForAbort(30): break
 
 
 def _prewarm_epg_grid(xml_mtime, window_h=4):

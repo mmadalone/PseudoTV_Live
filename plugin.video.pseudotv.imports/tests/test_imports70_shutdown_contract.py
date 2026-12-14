@@ -1065,6 +1065,9 @@ SHARED    = ('the shared Kodi stub, forgiving, left as it is: it sleeps the time
 REVIEWED_STAND_INS = {
     ('stubs/xbmc.py', 'def', 'Monitor', W): SHARED,
     ('tests/kodi_faithful.py', 'def', 'FaithfulMonitor', W): FAITHFUL,
+    # imports.79 (a deliberate edit): the pre-warm loop's real-thread test stands Kodi's Monitor up with an Event;
+    # its wait goes through kodi_faithful.positive_wait first.
+    ('tests/test_imports79_prewarm_stop.py', 'def', '_QuitMonitor', W): STRICT,
     ('tests/kodi_faithful.py', 'text', '<module>', S): REAL,
     ('tests/kodi_faithful.py', 'text', 'FaithfulService.__init__', S): REAL,
     ('tests/kodi_faithful.py', 'text', 'FaithfulMonitor.waitForAbort', W): LABEL,
