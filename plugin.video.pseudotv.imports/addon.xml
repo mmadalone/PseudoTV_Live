@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.78" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.79" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -73,7 +73,9 @@
         <source>https://github.com/PseudoTV/PseudoTV_Live</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
         <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-        <news>v0.8.0+imports.78
+        <news>v0.8.0+imports.79
+- Fixed: Kodi no longer hangs when it quits: this add-on's background task now stops when Kodi asks.
+v0.8.0+imports.78
 - Changed: on quiet hours the add-on no longer reloads and rewrites the TV guide when nothing can have changed.
 - New: a full refresh still runs at least every 3 hours: the setting "Full refresh at least every (hours)".
 - Note: nothing changes on the TV.
