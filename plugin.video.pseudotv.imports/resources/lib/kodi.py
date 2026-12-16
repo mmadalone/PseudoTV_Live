@@ -1429,6 +1429,20 @@ class Dialog(object):
         return self.dialog.colorpicker(heading, preselect, colorfile, colorlist)
     
     
+    @staticmethod
+    def _stopAutoclose(timer, wait=1.0):
+        # madteevee (imports fork, imports.80): a pop-up's auto-close timer ends when the pop-up closes.
+        # Kodi waits for every thread a script started, daemon or not, before the script (and a quit of
+        # Kodi) can end (PythonInvoker.cpp:382-407), and a script run by its path, like utilities.py's
+        # "What's new" pop-up after an update, never hears Kodi's abort (:466-473). The 300 s timer a
+        # closed pop-up left behind held Kodi's quit for up to 5 minutes. cancel() stops a Timer still
+        # waiting; the short join lets it end, so it is gone before the pop-up's call returns. Never a
+        # join of the current thread (a thread can't join itself), so it is safe from a timer's own action.
+        if timer is None: return
+        timer.cancel()
+        if timer.is_alive() and timer is not threading.current_thread(): timer.join(wait)
+
+
     def _closeOkDialog(self):
         if self.builtin.getInfoBool('IsActive(okdialog)','Window'):
             self.builtin.executebuiltin('Dialog.Close(okdialog)')
@@ -1441,8 +1455,10 @@ class Dialog(object):
     def okDialog(self, msg, heading=ADDON_NAME, autoclose=AUTOCLOSE_DELAY, usethread=False):
         if usethread: return self._okDialog(msg, heading, autoclose)
         else:
-            if autoclose > 0: timerit(self._closeOkDialog)(autoclose)
-            return self.dialog.ok(heading, msg)
+            # madteevee (imports fork, imports.80): the auto-close timer ends with the dialog (_stopAutoclose).
+            timer = timerit(self._closeOkDialog)(autoclose) if autoclose > 0 else None
+            try:     return self.dialog.ok(heading, msg)
+            finally: self._stopAutoclose(timer)
             
             
     def qrDialog(self, url, msg, heading='%s - %s'%(ADDON_NAME,LANGUAGE(30158)), autoclose=AUTOCLOSE_DELAY):
@@ -1483,7 +1499,10 @@ class Dialog(object):
                         qrIMG.png(imagefile, scale=10)
                         
             qr = QRCode( '%s.qrcode.xml'%(ADDON_ID) , ADDON_PATH, "default", image=imagefile, text=msg, header=heading, atclose=autoclose)
-            qr.doModal()
+            # madteevee (imports fork, imports.80): Kodi's Back closes the window without its onClose, so
+            # acThread is ended here, however the window closed (_stopAutoclose).
+            try:     qr.doModal()
+            finally: self._stopAutoclose(qr.acThread)
             del qr
             return True
 
@@ -1530,8 +1549,10 @@ class Dialog(object):
         # if custom: return self._customTextViewer(msg,heading,autoclose)
         if usethread: return self._textViewer(msg, heading, usemono, autoclose)
         else:
-            if autoclose > 0: timerit(self._closeTextViewer)(autoclose)
-            self.dialog.textviewer(heading, msg, usemono)
+            # madteevee (imports fork, imports.80): the auto-close timer ends with the dialog (_stopAutoclose).
+            timer = timerit(self._closeTextViewer)(autoclose) if autoclose > 0 else None
+            try:     self.dialog.textviewer(heading, msg, usemono)
+            finally: self._stopAutoclose(timer)
             return True
             
         
