@@ -88,7 +88,7 @@
             </assets>
         </extension>
     </addon>
-    <addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.77" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+    <addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.78" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
         <requires>
             <import addon="xbmc.python" version="3.0.1" />
             <import addon="script.module.six" version="1.0.0" />
@@ -161,7 +161,11 @@
             <source>https://github.com/PseudoTV/PseudoTV_Live</source>
             <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
             <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-            <news>v0.8.0+imports.77
+            <news>v0.8.0+imports.78
+- Changed: on quiet hours the add-on no longer reloads and rewrites the TV guide when nothing can have changed.
+- New: a full refresh still runs at least every 3 hours: the setting "Full refresh at least every (hours)".
+- Note: nothing changes on the TV.
+v0.8.0+imports.77
 - Changed: the hourly check of your own channels' guides uses far less memory: it no longer loads the whole TV guide.
 - Note: nothing changes on the TV, and there is no new setting.
 v0.8.0+imports.76
