@@ -295,17 +295,21 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     before those stay out of the news (their changelog entries keep saying them).
 
     imports.79 (a deliberate edit): imports.79's block leads, then imports.78's (unchanged) and the three older blocks,
-    still as they were (imports.75's the last)."""
+    still as they were (imports.75's the last).
+
+    imports.80 (a deliberate edit): imports.80's block leads, then imports.79's, imports.78's (unchanged) and two of
+    the three older blocks, as they were (702 characters, imports.76's now the last); imports.75's left the news."""
     news = _news()
     assert len(news) <= NEWS_LIMIT
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.%d' % (RELEASE + 1)] + ['v%s' % version for version in (VERSION,) + OLDER]
+        'v0.8.0+imports.%d' % (RELEASE + 2), 'v0.8.0+imports.%d' % (RELEASE + 1)] + [
+        'v%s' % version for version in (VERSION,) + OLDER[:2]]
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT
-    assert len(news) - news.index('v%s\n' % OLDER[0]) == OLDER_BLOCKS     # the three older blocks, as they were
+    assert len(news) - news.index('v%s\n' % OLDER[0]) == 702     # the two older blocks still there, as they were
     assert not news.endswith('\n')
     text = _read(ADDON, 'changelog.txt')
-    for gone in range(71, RELEASE - 3):
+    for gone in range(71, RELEASE - 2):
         assert 'v0.8.0+imports.%d' % gone not in news, gone
         assert text.count('\nv.0.8.0+imports.%d\n' % gone) == 1, gone
 

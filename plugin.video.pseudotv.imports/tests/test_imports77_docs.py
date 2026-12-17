@@ -221,18 +221,21 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     imports.75's (both still as they were, imports.75's the last).
 
     imports.79 (a deliberate edit): imports.79's block leads, then imports.78's, imports.77's, imports.76's and
-    imports.75's."""
+    imports.75's.
+
+    imports.80 (a deliberate edit): imports.80's block leads, then imports.79's, imports.78's, imports.77's and
+    imports.76's (as it was, now the last, so without its newline: 502 characters); imports.75's left the news."""
     news = _news()
     assert len(news) <= NEWS_LIMIT
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.79',
-        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
+        'v0.8.0+imports.80', 'v0.8.0+imports.79',
+        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76']
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT
-    assert len(news) - news.index('v0.8.0+imports.76\n') == OLDER_BLOCKS     # imports.76's and .75's, as they were
+    assert len(news) - news.index('v0.8.0+imports.76\n') == 502     # imports.76's, as it was (the last)
     assert not news.endswith('\n')
     text = _read(ADDON, 'changelog.txt')
-    for gone in ('74', '73', '72', '71'):
+    for gone in ('75', '74', '73', '72', '71'):
         assert 'v0.8.0+imports.%s' % gone not in news, gone
         assert text.count('\nv.0.8.0+imports.%s\n' % gone) == 1, gone
 

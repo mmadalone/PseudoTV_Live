@@ -117,13 +117,8 @@ def _news():
     return _addon().find('.//news').text
 
 
-def _news_block():
-    """imports.75's block of the news: its header line and its lines, up to imports.74's header.
-
-    imports.76 (a deliberate edit): it no longer leads the news, and imports.74's and imports.73's blocks left it, so
-    imports.75's is the last one: cut from its own header to the end (the news ends without a newline)."""
-    news = _news()
-    return news[news.index('v%s\n' % VERSION):]
+# imports.80 (a deliberate edit): imports.75's block left the news (Kodi's 1,500 characters), and its _news_block
+# reader went with it; its changelog entry keeps saying it.
 
 
 def _entry():
@@ -209,9 +204,10 @@ def count_tests(name):
 def test_one_version_everywhere():
     # imports.76 (a deliberate edit): imports.75 is no longer the newest release. Its entry and its news block are
     # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    # imports.80 (a deliberate edit): imports.75's block left the news; its changelog entry keeps saying it.
     version = _addon().get('version')
     assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 75
-    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    assert 'v%s' % VERSION not in _news()
     text = _read(ADDON, 'changelog.txt')
     assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
@@ -230,15 +226,19 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     the last).
 
     imports.79 (a deliberate edit): imports.79's block leads, then imports.78's, imports.77's, imports.76's and
-    imports.75's."""
+    imports.75's.
+
+    imports.80 (a deliberate edit): imports.80's block leads, then imports.79's, imports.78's, imports.77's and
+    imports.76's; imports.75's left the news, so none of its news lines is there; its words are read from the pop-up
+    part of its changelog entry (test_the_pop_up_says_what_you_will_notice pins it word for word)."""
     news = _news()
     assert len(news) <= NEWS_LIMIT
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.79',
-        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76', 'v0.8.0+imports.75']
-    assert _news_block() == 'v%s\n%s' % (VERSION, '\n'.join(NEWS))
-    assert len(_news_block()) <= BLOCK_LIMIT
+        'v0.8.0+imports.80', 'v0.8.0+imports.79',
+        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76']
+    assert 'v%s' % VERSION not in news and [line for line in NEWS if line in news] == []
     text = _read(ADDON, 'changelog.txt')
+    assert text.count('\nv.%s\n' % VERSION) == 1
     for gone in ('74', '73', '72', '71'):
         assert 'v0.8.0+imports.%s' % gone not in news, gone
         assert text.count('\nv.0.8.0+imports.%s\n' % gone) == 1, gone
@@ -254,8 +254,11 @@ def test_the_pop_up_says_what_you_will_notice():
 
 def test_the_news_and_the_pop_up_name_each_noticeable_change_in_plain_words():
     """Each change the plan says the user will notice is in both; neither holds a code word (the version headers
-    aside)."""
-    for name, text in (('news', _news_block().split('\n', 1)[1]), ('pop-up', '\n'.join(POPUP))):
+    aside).
+
+    imports.80 (a deliberate edit): imports.75's block left the news, so the pop-up (its changelog entry's, pinned word
+    for word by test_the_pop_up_says_what_you_will_notice) is what is left to read."""
+    for name, text in (('pop-up', '\n'.join(POPUP)),):
         for words in NOTICED:
             assert words in text, (name, words)
         for code in CODE_WORDS:
@@ -464,7 +467,9 @@ def release_texts():
     its FORK_NOTES section and its lines in the library (each comment run naming the release, with the line after
     it); its test files, kodi_faithful.py's imports.75 part (its docstring paragraph and its stand-ins) and its spots
     in the test files it changed."""
-    prose = {'news': _news_block(), 'changelog': _entry(), 'FORK_NOTES': _section()}
+    # imports.80 (a deliberate edit): imports.75's block left the news; the news as it is now is scanned instead (as
+    # imports.74's docs test does)
+    prose = {'news': _news(), 'changelog': _entry(), 'FORK_NOTES': _section()}
     for name in CHANGED:
         for at, text in marked_lines(_read(LIB, name)).items(): prose['%s:%d' % (name, at)] = text
     faithful = _read(HERE, 'kodi_faithful.py')
