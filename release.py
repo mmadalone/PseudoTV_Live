@@ -63,8 +63,8 @@ EXTERNAL_ADDONS = [
 # screensaver.matrixrain: 64-bit ARM Linux, Kodi 21 (github.com/mmadalone/screensaver.matrixrain, scripts/package-addon.sh).
 PREBUILT_ADDONS = [
     ("screensaver.matrixrain",
-     "https://github.com/mmadalone/screensaver.matrixrain/releases/download/v1.1.1/screensaver.matrixrain-1.1.1.zip",
-     "a14f0ad0c77039fa9200c8604a724a4da2f16934825237ac95a22a7eec779b6f"),
+     "https://github.com/mmadalone/screensaver.matrixrain/releases/download/v1.2.0/screensaver.matrixrain-1.2.0.zip",
+     "7cbf812b2ffe423521f39689d3c6379656d168a375f8d349a0702f8b2b9b575f"),
 ]
 
 # Files/dirs to exclude from the addon zip
