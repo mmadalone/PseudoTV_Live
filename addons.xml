@@ -238,15 +238,20 @@ v0.8.0+imports.75
             <source>https://github.com/mmadalone/service.cec.power</source>
         </extension>
     </addon>
-    <addon id="screensaver.matrixrain" version="1.1.1" name="Matrix Rain" provider-name="mmadalone">
+    <addon id="screensaver.matrixrain" version="1.2.0" name="Matrix Rain" provider-name="mmadalone">
         <requires>
             <import addon="kodi.binary.instance.screensaver" minversion="2.2.0" version="2.2.0" />
         </requires>
-        <extension point="xbmc.ui.screensaver" library_linux="screensaver.matrixrain.so.1.1.1" />
+        <extension point="xbmc.ui.screensaver" library_linux="screensaver.matrixrain.so.1.2.0" />
         <extension point="xbmc.addon.metadata">
             <summary lang="en_GB">Matrix Rain Screensaver</summary>
-            <description lang="en_GB">GPU-accelerated matrix-rain screensaver, ported from the Unfolded Circle Remote 3 custom UI's rain engine (v1.6.6) into a Qt-free C++17 engine behind Kodi's binary screensaver SDK. GLES 2.0, FreeType glyph atlas with an on-disk cache. Settings: colour (nine modes or a custom colour), characters (katakana, ASCII, binary, digits), speed, density, trail length and fade, glyph size and spacing, direction (8-way) and Auto-rotate, Color layers and three Rain layers that hide what is behind them, glitches and Chaos events (surge, scramble, freeze, square burst, ripple, screen wipe with its own speed, scatter), Random bursts of the remote's tap effects, and hidden and subliminal messages.</description>
-            <news>v1.1.1 (2026-12-01)
+            <description lang="en_GB">GPU-accelerated matrix-rain screensaver, ported from the Unfolded Circle Remote 3 custom UI's rain engine (v1.6.6) into a Qt-free C++17 engine behind Kodi's binary screensaver SDK. GLES 2.0, FreeType glyph atlas with an on-disk cache. Christmas themes (Snowfall, Candy Cane, Christmas Lights, Season's Greetings) with countdown messages. Settings: colour (twelve modes or a custom colour), characters (katakana, katakana with snowflakes, ASCII, binary, digits), speed, density, trail length and fade, glyph size and spacing, direction (8-way) and Auto-rotate, Color layers and three Rain layers that hide what is behind them, glitches and Chaos events (surge, scramble, freeze, square burst, ripple, screen wipe with its own speed, scatter), Random bursts of the remote's tap effects, and hidden and subliminal messages with date countdowns.</description>
+            <news>v1.2.0 (2026-12-08)
+- New: Christmas themes, on by default from 1 December to 6 January: Snowfall, Candy Cane, Christmas Lights and Season's Greetings. Always, in season, or a different one each day; full look or colours only. Your own settings are kept.
+- New: Christmas countdown messages in English, Spanish and Catalan.
+- New: countdowns in your own messages, e.g. {14-03|HAPPY BIRTHDAY} DAY/DAYS TO MY BIRTHDAY.
+- New colour modes Snow, Candy cane and Christmas lights; new Katakana with snowflakes characters.
+v1.1.1 (2026-12-01)
 - Fixed: rainbow, rainbow+ and neon with Rain layers showed a black screen.
 - Glyph spacing defaults to 100 %.
 - Screenshots in the add-on information.
