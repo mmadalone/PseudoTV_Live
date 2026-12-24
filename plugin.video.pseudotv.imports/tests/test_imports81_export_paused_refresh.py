@@ -24,10 +24,14 @@ TV-off). And the dashboard's ↻ Refresh (POST /imports/refresh.json) only re-re
      request is watched the same way (Tasks._watchExport), and a Refresh waits for it. In the service's first
      EXPORT_MIN_UPTIME_S a Refresh waits: the add-on's own start-up export may still be writing.
   D  the dashboard warnings name ↻ Refresh.
+  E  their event lines (asked, waits, skipped, sync queued, given up) go through Tasks.notice
+     (logger.notice): Kodi's log gets them whatever the add-on's debug setting (log() drops INFO and
+     WARNING lines while Debug_Enable is off, as on madteevee).
 
 tasks.py can't be imported under the stubs: its methods are compiled from tasks.py and run on fakes
 (test_imports59_export_refresh.py's way), with the real kick_helpers and a dict standing in for PROPERTIES."""
 
+import ast
 import os
 import re
 import textwrap
@@ -51,6 +55,8 @@ ADDON = 'plugin.video.movistarplus'
 ACTION = 'RunPlugin(plugin://plugin.video.movistarplus/?action=export_epg_now)'
 METHODS = ('_maybeRefreshAddonExports', '_linkExportImports', '_exporterReady', '_watchExport',
            '_requestExportsNow', '_watchRequestedExports')
+NOTICE = 'notice'   # the fake Tasks.notice's level in env.lines
+EVENT_METHODS = ('_maybeRefreshAddonExports', '_exporterReady', '_requestExportsNow', '_watchRequestedExports')
 
 
 def _read(*parts):
@@ -204,6 +210,7 @@ class _Env(object):
         class _Tasks(object):
             _imports_started_at = 0.0
             def log(self, msg, level=xbmc.LOGDEBUG): env.lines.append((msg, level))
+            def notice(self, msg): env.lines.append((msg, NOTICE))
         for name in METHODS:
             code = compile(textwrap.dedent(_method(src, name)), 'tasks.py:%s' % name, 'exec')
             fn = next(c for c in code.co_consts if isinstance(c, types.CodeType) and c.co_name == name)
@@ -233,10 +240,11 @@ class _Env(object):
         self.tasks._watchRequestedExports()
 
     def info(self):
-        return [m for m, lvl in self.lines if lvl == xbmc.LOGINFO]
+        """The event lines (Tasks.notice: Kodi's log always gets them)."""
+        return self.notices()
 
-    def warnings(self):
-        return [m for m, lvl in self.lines if lvl == xbmc.LOGWARNING]
+    def notices(self, text=''):
+        return [m for m, lvl in self.lines if lvl == NOTICE and text in m]
 
     def kick(self):
         return self.props.values.get(kick_helpers.KICK_PROP, '')
@@ -401,13 +409,13 @@ def test_watch_gives_up_after_ten_minutes_with_one_warning(env):
     env.request('mp')
     env.advance(replay_helpers.EXPORT_WATCH_TIMEOUT_S - 1)
     env.watch()
-    assert env.warnings() == []
+    assert env.notices('no new guide file') == []
     env.advance(1)
     env.watch()
-    assert len(env.warnings()) == 1 and 'no new guide file' in env.warnings()[0] and '[mp]' in env.warnings()[0]
+    assert len(env.notices('no new guide file')) == 1 and '[mp]' in env.notices('no new guide file')[0]
     env.advance(H)
     env.watch()
-    assert len(env.warnings()) == 1 and env.kick() == ''
+    assert len(env.notices('no new guide file')) == 1 and env.kick() == ''
     env.request('mp')
     assert env.builtin.fired == [ACTION, ACTION], 'after the watch ends a new Refresh may ask again'
 
@@ -418,7 +426,8 @@ def test_watch_judges_a_file_written_while_a_long_sync_kept_the_poll_away(env):
     env.rewrite_guide()
     env.advance(3 * replay_helpers.EXPORT_WATCH_TIMEOUT_S)     # a long chkImports cycle: no poll meanwhile
     env.watch()
-    assert env.kick() == '' and env.warnings() == [], 'first seen now: it still gets its 10 s'
+    assert env.kick() == '' and env.notices('kept changing') == [] and env.notices('no new guide file') == [], \
+        'first seen now: it still gets its 10 s'
     env.advance(replay_helpers.EXPORT_WATCH_STABLE_S)
     env.watch()
     assert env.kick() == 'mp'
@@ -431,7 +440,7 @@ def test_watch_gives_up_on_a_file_that_keeps_changing(env):
         env.rewrite_guide(b'<tv>' + b'x' * (i + 1) + b'</tv>')
         env.watch()
     assert env.kick() == ''
-    assert len(env.warnings()) == 1 and 'kept changing' in env.warnings()[0]
+    assert len(env.notices('kept changing')) == 1
 
 
 def test_watch_from_a_missing_file(env):
@@ -595,6 +604,47 @@ def test_wired_into_the_poll_loop_before_the_kick_lock():
     assert calls.start() < body.index('KICK_LOCK.acquire(timeout=KICK_LOCK_TIMEOUT)'), \
         'set_kick takes KICK_LOCK: never from inside the locked section'
     assert body.index('self._maybeRefreshAddonExports()') < calls.start()
+
+
+# ================================================================ E: the event lines reach Kodi's log
+
+
+def _calls(name, attr):
+    """The self.<attr>(...) calls inside the tasks.py method `name`."""
+    node = next(n for n in ast.walk(ast.parse(_read(LIB, 'tasks.py')))
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+    return [c for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+            and isinstance(c.func.value, ast.Name) and c.func.value.id == 'self' and c.func.attr == attr]
+
+
+def test_event_lines_go_through_notice_never_a_dropped_log_level():
+    """log() drops INFO and WARNING while Debug_Enable is off (logger.py): those lines would never reach Kodi's
+    log on madteevee. The event lines go through Tasks.notice; self.log stays for DEBUG and ERROR only."""
+    counts = {}
+    for name in EVENT_METHODS:
+        for call in _calls(name, 'log'):
+            levels = [a.attr for a in call.args[1:] if isinstance(a, ast.Attribute)]
+            assert not set(levels) & {'LOGINFO', 'LOGWARNING'}, (name, ast.get_source_segment(_read(LIB, 'tasks.py'), call))
+        counts[name] = len(_calls(name, 'notice'))
+    assert counts == {'_maybeRefreshAddonExports': 1, '_exporterReady': 1, '_requestExportsNow': 5,
+                      '_watchRequestedExports': 3}, counts
+
+
+def test_tasks_notice_is_logger_notice():
+    src = _read(LIB, 'tasks.py')
+    body = _method(src, 'notice')
+    assert "return notice('%s: %s'%(self.__class__.__name__,msg))" in body
+    assert re.search(r'^from logger\s+import notice\b', src, re.M)
+
+
+def test_unreadable_setting_is_a_notice(env):
+    class _Broken(object):
+        def __init__(self, addon_id): pass
+        def getSettingBool(self, key): raise RuntimeError('unknown setting')
+    env.tasks._exporterReady.__globals__['xbmcaddon'] = types.SimpleNamespace(Addon=_Broken)
+    env.request('all')
+    assert env.builtin.fired == []
+    assert len(env.notices('could not read')) == 1 and '_requestExportsNow' in env.notices('could not read')[0]
 
 
 # ================================================================ D: the warnings

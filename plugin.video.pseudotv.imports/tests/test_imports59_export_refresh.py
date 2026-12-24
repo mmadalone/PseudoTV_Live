@@ -183,6 +183,9 @@ class _Env(object):
         class _Tasks(object):
             _imports_started_at = 0.0
             def log(self, msg, level=xbmc.LOGDEBUG): env.lines.append((msg, level))
+            # imports.81 (a deliberate edit): the event lines go through Tasks.notice (Kodi's log always
+            # gets them); recorded at LOGINFO here, so the checks below read them as before.
+            def notice(self, msg): env.lines.append((msg, xbmc.LOGINFO))
         # imports.81 (a deliberate edit): the import checks moved, unchanged, into two helpers that
         # _requestExportsNow shares; compiled from tasks.py the same way.
         for helper in ('_linkExportImports', '_exporterReady', '_watchExport'):
@@ -259,7 +262,8 @@ def test_unreadable_export_setting_is_logged_and_skipped(env):
     env.setting_error = RuntimeError('unknown setting')
     env.run()
     assert env.builtin.fired == []
-    assert [m for m, lvl in env.lines if lvl == xbmc.LOGWARNING and 'could not read' in m]
+    # imports.81 (a deliberate edit): a notice now (recorded at LOGINFO by this rig), so Kodi's log gets it.
+    assert [m for m, lvl in env.lines if lvl == xbmc.LOGINFO and 'could not read' in m]
 
 
 def test_never_fires_with_a_young_guide_file(env):

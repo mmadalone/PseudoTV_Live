@@ -34,6 +34,7 @@ import replay_helpers
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
 from kick_helpers   import KICK_LOCK, KICK_LOCK_TIMEOUT, set_kick # madteevee (imports fork, imports.69): the kick's read / check / clear under one lock
 from kick_helpers   import take_request, request_text, EXPORT_REQUEST_PROP, KICK_ALL # madteevee (imports fork, imports.81): the Refresh export request
+from logger         import notice # madteevee (imports fork, imports.81): the guide-export lines that Kodi's log always gets
 import checks_helpers # madteevee (imports fork, imports.76): the guide check and the library check
 # madteevee (imports fork, imports.78): the hourly imports cycle's quiet-hour check
 # (Tasks._importsCycle): the channels.json key, the render inputs and the guide
@@ -466,8 +467,8 @@ class Tasks(object):
             age_text = 'file missing' if file_age_s is None else 'file %.1f h old' % (file_age_s / 3600.0)
             if paused:
                 age_text += ', a video is paused'
-            self.log('[%s] _maybeRefreshAddonExports, asked %s for a fresh guide export (%s)'
-                     %(iid, spec.get('name') or addon_id, age_text), xbmc.LOGINFO)
+            self.notice('[%s] _maybeRefreshAddonExports, asked %s for a fresh guide export (%s)'
+                        %(iid, spec.get('name') or addon_id, age_text))
         self._export_candidates = candidates
 
 
@@ -504,7 +505,7 @@ class Tasks(object):
         try:
             return bool(xbmcaddon.Addon(addon_id).getSettingBool(spec['setting']))
         except Exception as e:
-            self.log('[%s] %s, could not read %s setting %s: %s'%(iid, caller, addon_id, spec['setting'], e), xbmc.LOGWARNING)
+            self.notice('[%s] %s, could not read %s setting %s: %s'%(iid, caller, addon_id, spec['setting'], e))
             return False
 
 
@@ -543,9 +544,9 @@ class Tasks(object):
         if now - getattr(self, '_imports_started_at', now) < replay_helpers.EXPORT_MIN_UPTIME_S:
             if PROPERTIES.getEXTProperty(EXPORT_REQUEST_PROP, '') and not getattr(self, '_export_wait_logged', False):
                 self._export_wait_logged = True
-                self.log('_requestExportsNow, a Refresh waits for the first %d minutes after Kodi starts '
-                         '(the add-on may still be writing its own start-up export)'
-                         % (replay_helpers.EXPORT_MIN_UPTIME_S // 60), xbmc.LOGINFO)
+                self.notice('_requestExportsNow, a Refresh waits for the first %d minutes after Kodi starts '
+                            '(the add-on may still be writing its own start-up export)'
+                            % (replay_helpers.EXPORT_MIN_UPTIME_S // 60))
             return
         scope = take_request(PROPERTIES, EXPORT_REQUEST_PROP)
         if not scope:
@@ -577,25 +578,25 @@ class Tasks(object):
                 self._watchExport(iid, addon_id, links_path, state, now)
                 continue
             if addon_id in waiting:
-                self.log('[%s] _requestExportsNow, a %s guide export asked for earlier is still awaited'
-                         %(iid, name), xbmc.LOGINFO)
+                self.notice('[%s] _requestExportsNow, a %s guide export asked for earlier is still awaited'
+                            %(iid, name))
                 continue
             if not self._exporterReady(iid, exporter, '_requestExportsNow'):
-                self.log('[%s] _requestExportsNow, %s is not installed or enabled, or its own export setting is '
-                         'off: no export asked' %(iid, name), xbmc.LOGINFO)
+                self.notice('[%s] _requestExportsNow, %s is not installed or enabled, or its own export setting is '
+                            'off: no export asked' %(iid, name))
                 continue
             file_age_s = (time.time() - state[1] / 1e9) if state is not None else None
             if file_age_s is not None and file_age_s < replay_helpers.EXPORT_ON_REFRESH_MIN_AGE_S:
-                self.log('[%s] _requestExportsNow, the %s guide file is only %.1f h old: no new export asked'
-                         %(iid, name, file_age_s / 3600.0), xbmc.LOGINFO)
+                self.notice('[%s] _requestExportsNow, the %s guide file is only %.1f h old: no new export asked'
+                            %(iid, name, file_age_s / 3600.0))
                 continue
             BUILTIN.executebuiltin(spec['action'])
             fired[iid] = now
             requested.add(addon_id)
             self._watchExport(iid, addon_id, links_path, state, now)
             age_text = 'file missing' if file_age_s is None else 'file %.1f h old' % (file_age_s / 3600.0)
-            self.log('[%s] _requestExportsNow, asked %s for a fresh guide export (Refresh, %s)'
-                     %(iid, name, age_text), xbmc.LOGINFO)
+            self.notice('[%s] _requestExportsNow, asked %s for a fresh guide export (Refresh, %s)'
+                        %(iid, name, age_text))
 
 
     def _watchRequestedExports(self):
@@ -628,23 +629,30 @@ class Tasks(object):
                 elif now - w['stable_since'] >= replay_helpers.EXPORT_WATCH_STABLE_S:
                     del watch[iid]
                     set_kick(PROPERTIES, iid)
-                    self.log('[%s] _watchRequestedExports, the new guide file is written: sync queued'%(iid),
-                             xbmc.LOGINFO)
+                    self.notice('[%s] _watchRequestedExports, the new guide file is written: sync queued'%(iid))
                     continue
                 if now - w['changed_at'] >= replay_helpers.EXPORT_WATCH_TIMEOUT_S:
                     del watch[iid]
-                    self.log('[%s] _watchRequestedExports, the new guide file kept changing for %d minutes: '
-                             'no sync queued (the next imports cycle reads it)'
-                             %(iid, (now - w['changed_at']) // 60), xbmc.LOGWARNING)
+                    self.notice('[%s] _watchRequestedExports, the new guide file kept changing for %d minutes: '
+                                'no sync queued (the next imports cycle reads it)'
+                                %(iid, (now - w['changed_at']) // 60))
             elif now - w['since'] >= replay_helpers.EXPORT_WATCH_TIMEOUT_S:
                 del watch[iid]
-                self.log('[%s] _watchRequestedExports, no new guide file within %d minutes of the request '
-                         '(check the add-on is still logged in)'
-                         %(iid, (now - w['since']) // 60), xbmc.LOGWARNING)
+                self.notice('[%s] _watchRequestedExports, no new guide file within %d minutes of the request '
+                            '(check the add-on is still logged in)'
+                            %(iid, (now - w['since']) // 60))
 
 
     def log(self, msg, level=xbmc.LOGDEBUG):
         return log('%s: %s'%(self.__class__.__name__,msg),level)
+
+
+    def notice(self, msg):
+        # madteevee (imports fork, imports.81): a line Kodi's log always gets (logger.notice, as
+        # Service.notice in imports.70). log() drops INFO and WARNING while Debug_Enable is off, so the
+        # guide-export lines (asked, waits, skipped, sync queued, given up) never showed; a few per
+        # Refresh press or per day.
+        return notice('%s: %s'%(self.__class__.__name__,msg))
 
 
     def _client(self):
