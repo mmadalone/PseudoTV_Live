@@ -33,7 +33,7 @@ SECTION = '**Fresh Movistar+ guide (imports.81):**'
 OLDER = tuple('0.8.0+imports.%d' % (RELEASE - back) for back in (1, 2, 3, 4, 5))
 PREVIOUS = '**Pop-up timers (imports.%d):**' % (RELEASE - 1)
 # The commit this release's docs cite lines at (commit 1) and the live one before it (the rollback's).
-LINES_AT, ROLLBACK = 'c8729549', '084bd7a8'
+LINES_AT, ROLLBACK = 'b8cdfc72', '084bd7a8'
 # Kodi shows at most 1,500 characters of news; the five older blocks, unchanged (the oldest the last, so without a
 # newline), take 1,214 of them, so imports.81's block, its header line and its newline included, may take at most 286.
 NEWS_LIMIT, OLDER_BLOCKS = 1500, 1214
@@ -75,6 +75,7 @@ CODE = (('paused_c', 'replay_helpers.py', 'EXPORT_MIN_IDLE_PAUSED_S    = 60 * 60
         ('ready', 'tasks.py', '    def _exporterReady(self, iid, exporter, caller):'),
         ('request', 'tasks.py', '    def _requestExportsNow(self):'),
         ('watch', 'tasks.py', '    def _watchRequestedExports(self):'),
+        ('notice', 'tasks.py', '    def notice(self, msg):'),
         ('loop', 'tasks.py', '                            self._requestExportsNow()'),
         ('prop', 'kick_helpers.py', "EXPORT_REQUEST_PROP = 'chkImports.export'"),
         ('take', 'kick_helpers.py', 'def take_request(props, key):'),
@@ -190,7 +191,8 @@ def test_the_notes_and_the_section_cite_the_fix_where_it_is():
         assert '`%s:%d`' % (fname, at[name]) in section, name
     for text in (notes, section):
         for words in ('43 hours old', '01:59', '22:40', '08:08:17', 'GUIInfoManager.cpp:870-877',
-                      'PlayerGUIInfo.cpp:418-441', 'export: true', 'service.py', '15 min', '10 s'):
+                      'PlayerGUIInfo.cpp:418-441', 'export: true', 'service.py', '15 min', '10 s', 'logger.notice',
+                      'Service.notice', '10:46'):
             assert words in text, words
     assert notes.rstrip('\n').endswith("- FORK_NOTES: 'Fresh Movistar+ guide (imports.81)'.")
 
@@ -212,7 +214,7 @@ def test_the_fork_notes_section_has_its_parts_in_order_after_the_release_before(
 
 def test_the_counts_the_docs_give_are_the_test_files():
     tests, docs = _tests(TEST_FILE), _tests('test_imports81_docs.py')
-    assert len(tests) == 40
+    assert len(tests) == 43
     for text, fmt in ((_notes(), '%s (%d)'), (_section(), '`%s` (%d)')):
         assert fmt % (TEST_FILE, len(tests)) in text
         assert fmt % ('test_imports81_docs.py', len(docs)) in text
@@ -225,7 +227,7 @@ def test_the_release_is_marked_in_the_library_only_where_it_changed():
         if name.endswith('.py'):
             count = _read(LIB, name).count('madteevee (imports fork, imports.81)')
             if count: marked[name] = count
-    assert marked == {'imports.py': 1, 'kick_helpers.py': 3, 'replay_helpers.py': 2, 'server.py': 2, 'tasks.py': 8,
+    assert marked == {'imports.py': 1, 'kick_helpers.py': 3, 'replay_helpers.py': 2, 'server.py': 2, 'tasks.py': 10,
                       'utilities.py': 2}
     assert _read(ADDON, 'remotes', 'manager.html').count('madteevee (imports fork, imports.81)') == 1
 
