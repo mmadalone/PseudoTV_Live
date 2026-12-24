@@ -185,8 +185,9 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     imports.76's; imports.75's left the news."""
     news = _news()
     assert len(news) <= 1500
+    # imports.81 (a deliberate edit): imports.81's block leads, before the blocks listed above; none left the news.
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.80', 'v0.8.0+imports.79',
+        'v0.8.0+imports.81', 'v0.8.0+imports.80', 'v0.8.0+imports.79',
         'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76']
     assert 'v%s' % VERSION not in news and [line for line in NEWS if line in news] == []
     assert _read(ADDON, 'changelog.txt').count('\nv.%s\n' % VERSION) == 1
