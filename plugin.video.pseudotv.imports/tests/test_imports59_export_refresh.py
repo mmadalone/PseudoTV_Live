@@ -70,7 +70,7 @@ def test_export_due_when_all_conditions_hold():
 
 
 @pytest.mark.parametrize('over', [
-    {'has_media': True},                 # a paused player still has media
+    {'has_media': True},                 # imports.81 (a deliberate edit): a PLAYING player (paused=False, the default)
     {'screensaver_on': False},
     {'idle_s': 1799}, {'idle_s': None},
     {'uptime_s': 899},
@@ -183,6 +183,12 @@ class _Env(object):
         class _Tasks(object):
             _imports_started_at = 0.0
             def log(self, msg, level=xbmc.LOGDEBUG): env.lines.append((msg, level))
+        # imports.81 (a deliberate edit): the import checks moved, unchanged, into two helpers that
+        # _requestExportsNow shares; compiled from tasks.py the same way.
+        for helper in ('_linkExportImports', '_exporterReady', '_watchExport'):
+            hcode = compile(textwrap.dedent(_method(_read('tasks.py'), helper)), 'tasks.py:%s' % helper, 'exec')
+            hfn = next(c for c in hcode.co_consts if isinstance(c, types.CodeType) and c.co_name == helper)
+            setattr(_Tasks, helper, types.FunctionType(hfn, namespace))
         self.tasks = _Tasks()
 
     def set_file_age(self, age_s):
@@ -338,7 +344,9 @@ def test_channels_json_read_only_after_the_cheap_checks(env, block):
     env.run()
     assert env.reads == 0 and env.builtin.fired == []
     if block == 'media':
-        assert env.builtin.asked == ['Player.HasMedia'], 'cheapest check first'
+        # imports.81 (a deliberate edit): with media loaded Player.Paused is asked next (a paused player
+        # may pass after an hour); this fake's player plays.
+        assert env.builtin.asked == ['Player.HasMedia', 'Player.Paused'], 'cheapest checks first'
 
 
 def test_one_request_per_addon_per_pass(env):
@@ -364,11 +372,15 @@ def _method_node(name):
 
 
 def test_uses_getinfobool_never_hasaddon_or_isplaying():
-    node = _method_node('_maybeRefreshAddonExports')
-    called = {c.func.attr for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
+    # imports.81 (a deliberate edit): the add-on checks moved into _exporterReady (read together with
+    # the method), and a paused player is told from a playing one by Player.Paused, still not isPlaying.
+    nodes = [_method_node('_maybeRefreshAddonExports'), _method_node('_exporterReady')]
+    called = {c.func.attr for node in nodes for c in ast.walk(node)
+              if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)}
     assert 'hasAddon' not in called, 'Settings.hasAddon can install/enable add-ons'
-    assert 'isPlaying' not in called, 'a paused player must block the refresh too (HasMedia)'
-    texts = {c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+    assert 'isPlaying' not in called, 'the player is read through HasMedia and Paused'
+    texts = {c.value for node in nodes for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+    assert 'Paused' in texts
     for needed in ('HasMedia', 'ScreenSaverActive', 'HasAddon(%s)', 'AddonIsEnabled(%s)'):
         assert needed in texts, needed
     assert 'executebuiltin' in called and 'export_due' in called and 'getSettingBool' in called

@@ -25,10 +25,13 @@ from imports import Imports
 IID     = 'mp'
 EPG_URL = 'https://example.invalid/rich.xml'
 NOW     = int(time.time())
-TAIL    = ("Restart Kodi or press Export channels and EPG now in Movistar+ settings, "
+# imports.81 (a deliberate edit): the advice names the dashboard's ↻ Refresh, which now asks Movistar+
+# for a new file (imports.LINKS_MSG_FIX); it said "Restart Kodi or press Export channels and EPG now in
+# Movistar+ settings".
+TAIL    = ("Press ↻ Refresh on this row (it asks Movistar+ for a new file) or restart Kodi, "
            "and check Movistar+ is still logged in.")
 UNREADABLE = ("Movistar+ guide file can't be read (%s). Replay keeps using the links already saved. "
-              "Restart Kodi or press Export channels and EPG now in Movistar+ settings, "
+              "Press ↻ Refresh on this row (it asks Movistar+ for a new file) or restart Kodi, "
               "and check Movistar+ is still logged in.")
 
 
@@ -276,8 +279,9 @@ def test_existing_guide_error_takes_precedence(folder, monkeypatch, tmp_path):
 
 def test_every_file_message_tells_what_to_do():
     """All the file messages end with the same action hint, including the
-    login check: a logged-out Movistar+ ignores its own Export button."""
-    hint = ('Restart Kodi or press Export channels and EPG now in %(name)s settings, '
+    login check: a logged-out Movistar+ ignores its own Export button.
+    imports.81 (a deliberate edit): the hint names ↻ Refresh (imports.LINKS_MSG_FIX)."""
+    hint = ('Press ↻ Refresh on this row (it asks %(name)s for a new file) or restart Kodi, '
             'and check %(name)s is still logged in.')
     for msg in (imports_mod.LINKS_MSG_UNREADABLE, imports_mod.LINKS_MSG_OUTDATED, imports_mod.LINKS_MSG_STALE):
         assert msg.endswith(hint)

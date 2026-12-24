@@ -32,6 +32,7 @@ from six.moves.socketserver    import ThreadingMixIn
 import picture_helpers # madteevee (imports fork, imports.66): show pictures in the guide (per-channel Auto / Show / Hide)
 import importcfg_helpers # madteevee (imports fork, imports.69): the import-save rules behind POST /imports.json
 from kick_helpers               import set_kick, RENDER_ONLY_KICK # madteevee (imports fork, imports.69): merged "sync the imports now" kicks
+from kick_helpers               import EXPORT_REQUEST_PROP # madteevee (imports fork, imports.81): ↻ Refresh asks the playlist add-on for a new guide file
 from logger                     import notice # madteevee (imports fork, imports.75): a line Kodi's log always gets (HTTP.notice)
 import loopguard_helpers # madteevee (imports fork, imports.75): which failed starts of the web server reach Kodi's log (HTTP.run)
 #todo proper REST API to handle server/client communication incl. sync/update triggers.
@@ -1934,6 +1935,11 @@ class MyHandler(BaseHTTPRequestHandler):
                         # row's Refresh no longer cancels a pending 'all', and two
                         # rows refreshed while a kick waits both sync ('all').
                         set_kick(PROPERTIES, target_id or 'all')
+                        # madteevee (imports fork, imports.81): the ↻ Refresh button sends export: true
+                        # (a Save's request doesn't): Tasks._requestExportsNow then asks the import's
+                        # playlist add-on (Movistar+) for a new guide file when theirs is an hour old.
+                        if incoming.get('export') is True:
+                            set_kick(PROPERTIES, target_id or 'all', key=EXPORT_REQUEST_PROP)
                         # madteevee (imports fork, imports.75): this is also the end of a
                         # dashboard Save (manager.html's globalSave sends every row edit
                         # with defer_kick and ends with this request), so it starts the

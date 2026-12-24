@@ -109,14 +109,37 @@ def _section():
     return text[start:text.index('\n**', start + len(SECTION))]
 
 
+# imports.81 (a deliberate edit): imports.81 changed lines above some cited ones. MOVED81: per cited file,
+# its changes as `git diff -U0 084bd7a8` gives them, (first line as at 084bd7a8, lines there, first line now,
+# lines now) per change; ~/.claude/plans/imports81/tools/moved81.py prints it. The cited lines are as at
+# 084bd7a8 there (no release between moved them).
+MOVED81 = {
+    'server.py': ((34, 0, 35, 1), (1936, 0, 1938, 5)),
+}
+
+
+def _line81_then(filename, number):
+    """imports.81 (a deliberate edit): where line `number` now was as at 084bd7a8; a found line inside a
+    change would be one imports.81 rewrote, which none is."""
+    shift = 0
+    for _first, there, new_first, now in MOVED81.get(filename, ()):
+        new_last = new_first + now - 1 if now else new_first
+        assert not (now and new_first <= number <= new_last), (filename, number)
+        if new_last < number:
+            shift += now - there
+    return number - shift
+
+
 def _lines():
-    """{name: its line number} of the fix's code in server.py (commit 2 leaves server.py as commit 1 left it)."""
+    """{name: its line number} of the fix's code in server.py (commit 2 leaves server.py as commit 1 left it).
+
+    imports.81 (a deliberate edit): found where the code is now and given as at 084bd7a8 (MOVED81), as cited."""
     src = _read(LIB, 'server.py').split('\n')
     found = {}
     for name, code in CODE:
         hits = [i + 1 for i, line in enumerate(src) if line == code]
         assert len(hits) == 1, (name, hits)
-        found[name] = hits[0]
+        found[name] = _line81_then('server.py', hits[0])
     return found
 
 

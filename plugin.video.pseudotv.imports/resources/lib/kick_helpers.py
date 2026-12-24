@@ -35,11 +35,12 @@
 # reads, merges and writes under KICK_LOCK, which the poll loop also holds
 # for its read / check / clear, so no kick set between those steps is lost.
 #
-# Imports threading only (no Kodi modules): every caller passes its own
+# Imports threading (and, imports.81, ast.literal_eval) only, no Kodi modules: every caller passes its own
 # PROPERTIES object, and the tests pass a fake. KICK_LOCK covers the service
 # interpreter; "Refresh imports now" in Kodi's settings runs in a script
 # interpreter and can't share it (a millisecond window, accepted).
 import threading
+from ast import literal_eval
 
 # imports.56 (moved here from imports.py in imports.69, which re-exports it):
 # kick value that runs a normal, gated chkImports cycle right away -- no gate
@@ -48,6 +49,11 @@ import threading
 RENDER_ONLY_KICK = '__render__'
 KICK_PROP        = 'chkImports.kick'
 KICK_ALL         = 'all'
+# madteevee (imports fork, imports.81): a second request on the same rules (set_kick(..., key=...)):
+# '<import id>' or 'all', set by the dashboard's ↻ Refresh (export: true) and Kodi's "Refresh imports
+# now"; Tasks._requestExportsNow takes it and asks the import's playlist add-on (Movistar+) for a new
+# guide file.
+EXPORT_REQUEST_PROP = 'chkImports.export'
 
 KICK_LOCK         = threading.Lock()
 KICK_LOCK_TIMEOUT = 2.0   # seconds; read at call time (tests shorten it)
@@ -78,8 +84,9 @@ def merge_kick(pending, new):
     return KICK_ALL
 
 
-def set_kick(props, value):
-    """Merge `value` into the pending kick; returns (before, after) as kick
+def set_kick(props, value, key=KICK_PROP):
+    """Merge `value` into the pending kick (or, imports.81, the request
+    property `key`, e.g. EXPORT_REQUEST_PROP); returns (before, after) as kick
     text. The property is written only when the merged value differs, so an
     unchanged kick causes no write (and no log line in Kodi's property code).
     If KICK_LOCK can't be had within KICK_LOCK_TIMEOUT the kick is still
@@ -89,11 +96,39 @@ def set_kick(props, value):
     lock = KICK_LOCK
     got = lock.acquire(timeout=KICK_LOCK_TIMEOUT)
     try:
-        before = _kick_text(props.getEXTProperty(KICK_PROP, ''))
+        before = _kick_text(props.getEXTProperty(key, ''))
         after  = merge_kick(before, value)
         if after != before:
-            props.setEXTProperty(KICK_PROP, after)
+            props.setEXTProperty(key, after)
         return before, after
     finally:
         if got:
             lock.release()
+
+
+def request_text(value):
+    """madteevee (imports fork, imports.81): `value` as text the way it comes
+    back from the window property: PROPERTIES.getEXTProperty runs literal_eval
+    on the stored text (kodi.py), so an import id like '12_34' comes back as
+    1234. Compare an import id with a taken request through this."""
+    if isinstance(value, str):
+        try: value = literal_eval(value)
+        except (ValueError, SyntaxError): pass
+    return _kick_text(value)
+
+
+def take_request(props, key):
+    """madteevee (imports fork, imports.81): read and clear the request
+    property `key` under KICK_LOCK; returns its text ('' when none). When the
+    lock can't be had within KICK_LOCK_TIMEOUT it returns '' and leaves the
+    request set for the next poll (unlike set_kick, which writes anyway: a
+    request is never dropped)."""
+    if not KICK_LOCK.acquire(timeout=KICK_LOCK_TIMEOUT):
+        return ''
+    try:
+        value = _kick_text(props.getEXTProperty(key, ''))
+        if value:
+            props.clrEXTProperty(key)
+        return value
+    finally:
+        KICK_LOCK.release()

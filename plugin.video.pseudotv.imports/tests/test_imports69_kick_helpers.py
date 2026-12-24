@@ -69,7 +69,9 @@ def test_module_imports_threading_only_and_is_python38():
             names.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             names.add(node.module)
-    assert names == {'threading'}
+    # imports.81 (a deliberate edit): request_text uses the standard library's ast.literal_eval, as kodi.py's
+    # getEXTProperty does: still no Kodi module.
+    assert names == {'threading', 'ast'}
     assert not [n for n in ast.walk(tree)
                 if isinstance(n, (ast.BinOp, ast.AugAssign)) and isinstance(n.op, ast.BitOr)]
     assert 'madteevee (imports fork, imports.69)' in src

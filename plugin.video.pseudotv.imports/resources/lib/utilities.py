@@ -19,6 +19,7 @@
 # -*- coding: utf-8 -*-
 from globals import *
 import checks_helpers # madteevee (imports fork, imports.76): Rebuild Library makes the library check due (_runLibrary)
+from kick_helpers import EXPORT_REQUEST_PROP # madteevee (imports fork, imports.81): "Refresh imports now" asks for a new guide file
 
 class Utilities(object):
     @staticmethod
@@ -171,6 +172,9 @@ class Utilities(object):
         """
         try:
             PROPERTIES.setEXTProperty('chkImports.kick', 'all')
+            # madteevee (imports fork, imports.81): like the dashboard's ↻ Refresh, also ask the
+            # playlist add-ons (Movistar+) for a new guide file (Tasks._requestExportsNow).
+            PROPERTIES.setEXTProperty(EXPORT_REQUEST_PROP, 'all')
             DIALOG.notificationDialog(LANGUAGE(33936))  # "Refresh queued"
             log('Utilities: _runRefreshImports, kick set to all')
         except Exception as e:

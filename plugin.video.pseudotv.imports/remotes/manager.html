@@ -1887,7 +1887,9 @@
         try {
             const res = await fetch(`http://${REMOTE_HOST}/imports/refresh.json`, {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({uuid: UUID, id: id, target: id || 'all'}),
+                // madteevee (imports fork, imports.81): export: true asks the playlist add-on
+                // (Movistar+) for a new guide file too; a Save's refresh request doesn't.
+                body: JSON.stringify({uuid: UUID, id: id, target: id || 'all', export: true}),
             });
             if (!res.ok) { toast('Refresh failed: HTTP ' + res.status, 'err'); return; }
             toast(id ? `Refresh queued for ${id}` : 'Refresh queued for all imports', 'ok');

@@ -33,6 +33,7 @@ from filter_helpers import RENDER_KEYS, _renderStateDrift
 import replay_helpers
 import clock_helpers # madteevee (imports fork, imports.63): the one clock + time conversions
 from kick_helpers   import KICK_LOCK, KICK_LOCK_TIMEOUT, set_kick # madteevee (imports fork, imports.69): the kick's read / check / clear under one lock
+from kick_helpers   import take_request, request_text, EXPORT_REQUEST_PROP, KICK_ALL # madteevee (imports fork, imports.81): the Refresh export request
 import checks_helpers # madteevee (imports fork, imports.76): the guide check and the library check
 # madteevee (imports fork, imports.78): the hourly imports cycle's quiet-hour check
 # (Tasks._importsCycle): the channels.json key, the render inputs and the guide
@@ -221,6 +222,18 @@ class Tasks(object):
                             self._maybeRefreshAddonExports()
                         except Exception as e:
                             self.log('imports thread, _maybeRefreshAddonExports failed: %s'%(e), xbmc.LOGWARNING)
+                        # madteevee (imports fork, imports.81): a guide export asked for by ↻ Refresh
+                        # or "Refresh imports now", then the watch that syncs the import once the
+                        # add-on has written the new file. Here, before the KICK_LOCK section below:
+                        # the watch queues its sync with set_kick, which takes that lock.
+                        try:
+                            self._requestExportsNow()
+                        except Exception as e:
+                            self.log('imports thread, export request failed: %s'%(e), xbmc.LOGWARNING)
+                        try:
+                            self._watchRequestedExports()
+                        except Exception as e:
+                            self.log('imports thread, export watch failed: %s'%(e), xbmc.LOGWARNING)
                         if interval_secs > 0 and elapsed >= interval_secs:
                             break  # time-based auto-sync interval expired
                         # madteevee (imports fork, imports.69): the read, the
@@ -380,6 +393,15 @@ class Tasks(object):
         new-links trigger use, so all three look at the same file. Uses
         getInfoBool('HasAddon(...)'), never the install/enable-capable
         Settings.hasAddon.
+
+        madteevee (imports fork, imports.81): a PAUSED player (Player.Paused,
+        checked only when HasMedia) no longer blocks: it passes after
+        EXPORT_MIN_IDLE_PAUSED_S (an hour) with no input, the screensaver on
+        (replay_helpers.export_due(paused=True)). The import checks are
+        _linkExportImports and _exporterReady, shared with _requestExportsNow,
+        and a request is watched like a Refresh's (_watchExport): its import
+        syncs as soon as the new file is written, and a Refresh meanwhile
+        waits for it instead of asking again.
         """
         now = time.monotonic()
         last = getattr(self, '_export_checked_at', None)
@@ -391,13 +413,14 @@ class Tasks(object):
             fired = self._export_fired_at = {}
 
         has_media = BUILTIN.getInfoBool('HasMedia', 'Player')   # playing or paused
-        if has_media:
+        paused = has_media and BUILTIN.getInfoBool('Paused', 'Player')
+        if has_media and not paused:
             return
         screensaver_on = BUILTIN.getInfoBool('ScreenSaverActive', 'System')
         if not screensaver_on:
             return
         idle_s = BUILTIN.getIdle()
-        if idle_s < replay_helpers.EXPORT_MIN_IDLE_S:
+        if idle_s < (replay_helpers.EXPORT_MIN_IDLE_PAUSED_S if paused else replay_helpers.EXPORT_MIN_IDLE_S):
             return
         uptime_s = now - getattr(self, '_imports_started_at', now)
         if uptime_s < replay_helpers.EXPORT_MIN_UPTIME_S:
@@ -417,15 +440,7 @@ class Tasks(object):
 
         candidates = set()
         requested  = set()   # add-on ids whose export was requested in this pass
-        for cfg in imports:
-            if not isinstance(cfg, dict) or not cfg.get('id') or not cfg.get('enabled', True):
-                continue
-            exporter = replay_helpers.exporter_for(cfg)
-            if exporter is None:
-                continue
-            iid = cfg['id']
-            if not replay_helpers.link_replay_days(records_by_import.get(iid)):
-                continue
+        for iid, exporter in self._linkExportImports(imports, records_by_import):
             candidates.add(iid)
             since = (now - fired[iid]) if iid in fired else None
             if since is not None and since < replay_helpers.EXPORT_MIN_REFIRE_S:
@@ -433,30 +448,199 @@ class Tasks(object):
             addon_id, spec, links_path = exporter
             if addon_id in requested:
                 fired[iid] = now   # the same add-on's export was just requested for another import
+                self._watchExport(iid, addon_id, links_path, Imports._localFileState(links_path), now)
                 continue
-            if not (BUILTIN.getInfoBool('HasAddon(%s)'%(addon_id), 'System')
-                    and BUILTIN.getInfoBool('AddonIsEnabled(%s)'%(addon_id), 'System')):
-                continue
-            try:
-                export_on = xbmcaddon.Addon(addon_id).getSettingBool(spec['setting'])
-            except Exception as e:
-                self.log('[%s] _maybeRefreshAddonExports, could not read %s setting %s: %s'%(iid, addon_id, spec['setting'], e), xbmc.LOGWARNING)
-                continue
-            if not export_on:
+            if not self._exporterReady(iid, exporter, '_maybeRefreshAddonExports'):
                 continue
             # imports.59 (S13): None = missing or can't be stat'ed -- due too
             # (export_due), still at most once per 20 h.
             state = Imports._localFileState(links_path)
             file_age_s = (time.time() - state[1] / 1e9) if state is not None else None
-            if not replay_helpers.export_due(file_age_s, uptime_s, has_media, screensaver_on, idle_s, since):
+            if not replay_helpers.export_due(file_age_s, uptime_s, has_media, screensaver_on, idle_s, since,
+                                             paused=paused):
                 continue
             BUILTIN.executebuiltin(spec['action'])
             fired[iid] = now
             requested.add(addon_id)
+            self._watchExport(iid, addon_id, links_path, state, now)
             age_text = 'file missing' if file_age_s is None else 'file %.1f h old' % (file_age_s / 3600.0)
+            if paused:
+                age_text += ', a video is paused'
             self.log('[%s] _maybeRefreshAddonExports, asked %s for a fresh guide export (%s)'
                      %(iid, spec.get('name') or addon_id, age_text), xbmc.LOGINFO)
         self._export_candidates = candidates
+
+
+    def _linkExportImports(self, imports, records_by_import):
+        """madteevee (imports fork, imports.81): [(import id, exporter)] for the
+        imports whose playlist add-on can be asked for a guide export: enabled,
+        a known exporter (replay_helpers.exporter_for) and at least one live
+        channel on link-based catch-up (link_replay_days). No Kodi calls; moved
+        unchanged out of _maybeRefreshAddonExports (imports.59, S13), which
+        shares it with _requestExportsNow."""
+        found = []
+        for cfg in imports:
+            if not isinstance(cfg, dict) or not cfg.get('id') or not cfg.get('enabled', True):
+                continue
+            exporter = replay_helpers.exporter_for(cfg)
+            if exporter is None:
+                continue
+            if not replay_helpers.link_replay_days(records_by_import.get(cfg['id'])):
+                continue
+            found.append((cfg['id'], exporter))
+        return found
+
+
+    def _exporterReady(self, iid, exporter, caller):
+        """madteevee (imports fork, imports.81): True when the import's playlist
+        add-on is installed and enabled (getInfoBool, never the install/enable-
+        capable Settings.hasAddon) and its own export setting is on; an
+        unreadable setting is logged and counts as off. Moved unchanged out of
+        _maybeRefreshAddonExports (imports.59, S13)."""
+        addon_id, spec, links_path = exporter
+        if not (BUILTIN.getInfoBool('HasAddon(%s)'%(addon_id), 'System')
+                and BUILTIN.getInfoBool('AddonIsEnabled(%s)'%(addon_id), 'System')):
+            return False
+        try:
+            return bool(xbmcaddon.Addon(addon_id).getSettingBool(spec['setting']))
+        except Exception as e:
+            self.log('[%s] %s, could not read %s setting %s: %s'%(iid, caller, addon_id, spec['setting'], e), xbmc.LOGWARNING)
+            return False
+
+
+    def _watchExport(self, iid, addon_id, links_path, state, now):
+        """madteevee (imports fork, imports.81): start watching an import's
+        guide file after its add-on was asked for an export (by the daily
+        refresh or a Refresh): `state` is the file before the request
+        (Imports._localFileState). _watchRequestedExports reads the watch."""
+        watch = getattr(self, '_export_watch', None)
+        if watch is None:
+            watch = self._export_watch = {}
+        watch[iid] = {'addon_id': addon_id, 'path': links_path, 'before': state, 'since': now,
+                      'last': state, 'stable_since': now, 'changed_at': None}
+
+
+    def _requestExportsNow(self):
+        """madteevee (imports fork, imports.81): the dashboard's ↻ Refresh
+        (export: true) and Kodi's "Refresh imports now" record an export request
+        (kick_helpers.EXPORT_REQUEST_PROP: an import id or 'all'). Taken here,
+        from the imports thread's 3-second poll: each import in its scope that
+        _linkExportImports and _exporterReady allow, whose guide file is missing
+        or at least EXPORT_ON_REFRESH_MIN_AGE_S (an hour) old, gets the add-on's
+        own export action (what its settings button runs). Not gated by the
+        player or the screensaver: the user asked, so the add-on's notifications
+        may show over a video. One request per add-on until its watch ends
+        (_watchRequestedExports); it counts as the daily refresh's request too
+        (_export_fired_at). Before, ↻ Refresh only re-read the old file (the
+        Movistar+ guide file was 43 h old on 2026-12-24).
+
+        In the service's first EXPORT_MIN_UPTIME_S the request stays set: the
+        add-on's own export at Kodi start (Movistar+'s service.py, when its
+        file is over 6 h old) may still be running, about 80 s on 2026-12-22,
+        and a second one would write the same file. By then that export has
+        written its file and the hour rule skips it."""
+        now = time.monotonic()
+        if now - getattr(self, '_imports_started_at', now) < replay_helpers.EXPORT_MIN_UPTIME_S:
+            if PROPERTIES.getEXTProperty(EXPORT_REQUEST_PROP, '') and not getattr(self, '_export_wait_logged', False):
+                self._export_wait_logged = True
+                self.log('_requestExportsNow, a Refresh waits for the first %d minutes after Kodi starts '
+                         '(the add-on may still be writing its own start-up export)'
+                         % (replay_helpers.EXPORT_MIN_UPTIME_S // 60), xbmc.LOGINFO)
+            return
+        scope = take_request(PROPERTIES, EXPORT_REQUEST_PROP)
+        if not scope:
+            return
+        fired = getattr(self, '_export_fired_at', None)
+        if fired is None:
+            fired = self._export_fired_at = {}
+        watch = getattr(self, '_export_watch', None) or {}
+
+        channels = Channels()
+        imports  = list(channels.getImports() or [])
+        records_by_import = {}
+        for rec in channels.getChannels() or []:
+            if isinstance(rec, dict):
+                records_by_import.setdefault(rec.get('import_source'), []).append(rec)
+        del channels
+        from imports import Imports
+
+        waiting = {w['addon_id'] for w in watch.values()}
+        requested = set()   # add-on ids asked in this pass
+        for iid, exporter in self._linkExportImports(imports, records_by_import):
+            if scope != KICK_ALL and request_text(iid) != scope:
+                continue
+            addon_id, spec, links_path = exporter
+            name = spec.get('name') or addon_id
+            state = Imports._localFileState(links_path)
+            if addon_id in requested:   # the same add-on's export was just requested for another import
+                fired[iid] = now
+                self._watchExport(iid, addon_id, links_path, state, now)
+                continue
+            if addon_id in waiting:
+                self.log('[%s] _requestExportsNow, a %s guide export asked for earlier is still awaited'
+                         %(iid, name), xbmc.LOGINFO)
+                continue
+            if not self._exporterReady(iid, exporter, '_requestExportsNow'):
+                self.log('[%s] _requestExportsNow, %s is not installed or enabled, or its own export setting is '
+                         'off: no export asked' %(iid, name), xbmc.LOGINFO)
+                continue
+            file_age_s = (time.time() - state[1] / 1e9) if state is not None else None
+            if file_age_s is not None and file_age_s < replay_helpers.EXPORT_ON_REFRESH_MIN_AGE_S:
+                self.log('[%s] _requestExportsNow, the %s guide file is only %.1f h old: no new export asked'
+                         %(iid, name, file_age_s / 3600.0), xbmc.LOGINFO)
+                continue
+            BUILTIN.executebuiltin(spec['action'])
+            fired[iid] = now
+            requested.add(addon_id)
+            self._watchExport(iid, addon_id, links_path, state, now)
+            age_text = 'file missing' if file_age_s is None else 'file %.1f h old' % (file_age_s / 3600.0)
+            self.log('[%s] _requestExportsNow, asked %s for a fresh guide export (Refresh, %s)'
+                     %(iid, name, age_text), xbmc.LOGINFO)
+
+
+    def _watchRequestedExports(self):
+        """madteevee (imports fork, imports.81): after _requestExportsNow, watch
+        each import's guide file (Imports._localFileState, a stat) at every
+        3-second poll. Once it differs from the file before the request and has
+        stayed the same for EXPORT_WATCH_STABLE_S, queue a sync of that import
+        (set_kick; the poll loop's rules still apply, e.g. no sync during
+        playback), so the new file is read within seconds instead of at the
+        next imports cycle (60 min here, the S17 trigger). No new file within
+        EXPORT_WATCH_TIMEOUT_S of the request (a logged-out add-on writes
+        nothing), or a new one still changing EXPORT_WATCH_TIMEOUT_S after its
+        first change: one warning and the watch ends. A file that changed while
+        a long sync kept the poll away is judged when the poll is back, from its
+        first change seen. Must not run inside the poll's KICK_LOCK section:
+        set_kick takes the lock."""
+        watch = getattr(self, '_export_watch', None)
+        if not watch:
+            return
+        now = time.monotonic()
+        from imports import Imports
+        for iid in list(watch):
+            w = watch[iid]
+            state = Imports._localFileState(w['path'])
+            if state is not None and state != w['before']:
+                if w['changed_at'] is None:
+                    w['changed_at'] = now
+                if state != w['last']:
+                    w['last'], w['stable_since'] = state, now
+                elif now - w['stable_since'] >= replay_helpers.EXPORT_WATCH_STABLE_S:
+                    del watch[iid]
+                    set_kick(PROPERTIES, iid)
+                    self.log('[%s] _watchRequestedExports, the new guide file is written: sync queued'%(iid),
+                             xbmc.LOGINFO)
+                    continue
+                if now - w['changed_at'] >= replay_helpers.EXPORT_WATCH_TIMEOUT_S:
+                    del watch[iid]
+                    self.log('[%s] _watchRequestedExports, the new guide file kept changing for %d minutes: '
+                             'no sync queued (the next imports cycle reads it)'
+                             %(iid, (now - w['changed_at']) // 60), xbmc.LOGWARNING)
+            elif now - w['since'] >= replay_helpers.EXPORT_WATCH_TIMEOUT_S:
+                del watch[iid]
+                self.log('[%s] _watchRequestedExports, no new guide file within %d minutes of the request '
+                         '(check the add-on is still logged in)'
+                         %(iid, (now - w['since']) // 60), xbmc.LOGWARNING)
 
 
     def log(self, msg, level=xbmc.LOGDEBUG):

@@ -296,16 +296,17 @@ GATE_ABANDONED = 'abandoned'
 # counters are never touched. imports.70 (c): from
 # replay_helpers.LINKS_STALE_AFTER_S (36 h) the export is too old to trust for
 # shows that haven't started (the stale-export guard); LINKS_MSG_STALE says so.
+# madteevee (imports fork, imports.81): the advice names the dashboard's ↻ Refresh, which now asks the
+# add-on for a new guide file (Tasks._requestExportsNow); before, it named only a Kodi restart and the
+# add-on's own export button.
+LINKS_MSG_FIX        = ("Press ↻ Refresh on this row (it asks %(name)s for a new file) or restart Kodi, "
+                        "and check %(name)s is still logged in.")
 LINKS_MSG_UNREADABLE = ("%(name)s guide file can't be read (%(reason)s). "
-                        "Replay keeps using the links already saved. Restart Kodi or press "
-                        "Export channels and EPG now in %(name)s settings, and check %(name)s is still logged in.")
+                        "Replay keeps using the links already saved. " + LINKS_MSG_FIX)
 LINKS_MSG_NO_LINKS   = "%(name)s guide file has no replay links, so replay is off."
-LINKS_MSG_OUTDATED   = ("%(name)s guide file is out of date, so replay is paused. Restart Kodi or press "
-                        "Export channels and EPG now in %(name)s settings, and check %(name)s is still logged in.")
+LINKS_MSG_OUTDATED   = ("%(name)s guide file is out of date, so replay is paused. " + LINKS_MSG_FIX)
 LINKS_MSG_STALE      = ("%(name)s guide file is %(age)s old. Upcoming shows follow your guide where it "
-                        "lists them, and keep replay only where both list them the same. Restart Kodi or "
-                        "press Export channels and EPG now in %(name)s settings, and check %(name)s is "
-                        "still logged in.")
+                        "lists them, and keep replay only where both list them the same. " + LINKS_MSG_FIX)
 LINKS_MSG_DECLARED   = ("%(name)s changed how it declares replay; replay may misbehave until this "
                         "add-on is updated.")
 # imports.59 (S12/S17): Movistar+ writes its guide export in place with one

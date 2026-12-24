@@ -936,9 +936,10 @@ def _at(run, start, channel=sr.C1):
     return found[0]
 
 
+# imports.81 (a deliberate edit): the advice names ↻ Refresh (imports.LINKS_MSG_FIX).
 STALE_MSG = ('Movistar+ guide file is %s old. Upcoming shows follow your guide where it lists them, and '
-             'keep replay only where both list them the same. Restart Kodi or press Export channels and '
-             'EPG now in Movistar+ settings, and check Movistar+ is still logged in.')
+             'keep replay only where both list them the same. Press ↻ Refresh on this row (it asks '
+             'Movistar+ for a new file) or restart Kodi, and check Movistar+ is still logged in.')
 
 
 def _guard_line(rig):

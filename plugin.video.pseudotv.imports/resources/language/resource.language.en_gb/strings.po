@@ -2723,7 +2723,7 @@ msgid "Refresh imports now"
 msgstr ""
 
 msgctxt "#33935"
-msgid "Triggers an immediate refresh of all imports, bypassing the per-import refresh_interval_min gate (same as the 'Refresh' button in the web dashboard). The actual sync runs in the background — closes this dialog and fires a confirmation toast. Useful when you want fresh M3U/XMLTV data right now without waiting for the per-import interval."
+msgid "Triggers an immediate refresh of all imports, bypassing the per-import refresh_interval_min gate (same as the 'Refresh' button in the web dashboard). The actual sync runs in the background — closes this dialog and fires a confirmation toast. Useful when you want fresh M3U/XMLTV data right now without waiting for the per-import interval. It also asks Movistar+ for a new guide file when its file is over an hour old; Movistar+ then shows a few notifications for about a minute."
 msgstr ""
 
 msgctxt "#33936"

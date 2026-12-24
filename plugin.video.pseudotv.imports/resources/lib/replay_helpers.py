@@ -89,6 +89,16 @@ EXPORT_MIN_IDLE_S       = 30 * 60     # no input for 30 minutes
 EXPORT_MIN_UPTIME_S     = 15 * 60     # the service has run for 15 minutes
 EXPORT_MIN_FILE_AGE_S   = 20 * 3600   # the exporter's guide file is 20 h old
 EXPORT_MIN_REFIRE_S     = 20 * 3600   # not fired for that import in 20 h
+# madteevee (imports fork, imports.81): a paused video (the CEC add-on pauses one when the TV turns
+# off, for a day if need be) no longer blocks the refresh: it passes after an hour with no input, the
+# user's choice of 2026-12-24 (export_due(paused=True)). ↻ Refresh / "Refresh imports now" ask the
+# add-on for a new file when theirs is at least an hour old (Tasks._requestExportsNow); the new file
+# is synced once it stays the same for EXPORT_WATCH_STABLE_S (Tasks._watchRequestedExports), or the
+# watch gives up after EXPORT_WATCH_TIMEOUT_S.
+EXPORT_MIN_IDLE_PAUSED_S    = 60 * 60   # no input for an hour while a video is paused
+EXPORT_ON_REFRESH_MIN_AGE_S = 60 * 60   # a Refresh asks for a file at least an hour old (or missing)
+EXPORT_WATCH_STABLE_S       = 10        # the new file unchanged this long before its sync is queued
+EXPORT_WATCH_TIMEOUT_S      = 10 * 60   # no new file within this long: the watch ends with a warning
 
 # imports.70 (c): a guide export is too old to trust for the shows that start
 # more than this long after it was written (stale_after, stale_export_filter).
@@ -1122,7 +1132,7 @@ def _at_least(value, minimum):
     return value >= minimum
 
 
-def export_due(file_age_s, uptime_s, has_media, screensaver_on, idle_s, since_last_fire_s):
+def export_due(file_age_s, uptime_s, has_media, screensaver_on, idle_s, since_last_fire_s, paused=False):
     """True when an exporter add-on should write a fresh export now (S13).
 
     All must hold: nothing loaded in the player (has_media False), the
@@ -1133,10 +1143,16 @@ def export_due(file_age_s, uptime_s, has_media, screensaver_on, idle_s, since_la
     None (the file is missing or can't be stat'ed) passes the file-age check:
     a missing export is due as well, and the other checks -- the refire one
     included -- still apply, so it is requested at most once per
-    EXPORT_MIN_REFIRE_S."""
-    if has_media or not screensaver_on:
+    EXPORT_MIN_REFIRE_S.
+
+    madteevee (imports fork, imports.81): with `paused` true, media in the
+    player (has_media) no longer blocks: a paused video passes once there has
+    been no input for EXPORT_MIN_IDLE_PAUSED_S (an hour) instead of
+    EXPORT_MIN_IDLE_S. A playing one (paused False, the default) still blocks."""
+    paused = bool(has_media and paused)
+    if (has_media and not paused) or not screensaver_on:
         return False
-    if not _at_least(idle_s, EXPORT_MIN_IDLE_S):
+    if not _at_least(idle_s, EXPORT_MIN_IDLE_PAUSED_S if paused else EXPORT_MIN_IDLE_S):
         return False
     if not _at_least(uptime_s, EXPORT_MIN_UPTIME_S):
         return False

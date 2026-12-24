@@ -293,16 +293,52 @@ def _line_now(filename, number):
     return number + shift
 
 
+# imports.81 (a deliberate edit): imports.81 changed lines above some cited ones. MOVED81: per cited file,
+# its changes as `git diff -U0 084bd7a8` gives them, (first line as at 084bd7a8, lines there, first line now,
+# lines now) per change; ~/.claude/plans/imports81/tools/moved81.py prints it.
+MOVED81 = {
+    'tasks.py': ((35, 0, 36, 1), (223, 0, 225, 12), (382, 0, 396, 9), (394, 1, 416, 2), (400, 1, 423, 1), (420, 9, 443, 1), (435, 0, 451, 1), (437, 9, 453, 1), (451, 1, 459, 2), (455, 0, 465, 1), (456, 0, 467, 2), (461, 0, 474, 172)),
+    'xmltvs.py': (),
+    'xmltv.py': (),
+    'replay_helpers.py': ((91, 0, 92, 10), (1125, 1, 1135, 1), (1136, 2, 1146, 8), (1139, 1, 1155, 1)),
+}
+
+
+def _line81(filename, number):
+    """imports.81 (a deliberate edit): where line `number` as at 084bd7a8 is now; a cited line inside a change
+    would be one imports.81 rewrote, which none is."""
+    shift = 0
+    for first, there, _new_first, now in MOVED81[filename]:
+        last = first + there - 1 if there else first          # an insertion (there == 0) goes after `first`
+        assert not (there and first <= number <= last), (filename, number)
+        if last < number:
+            shift += now - there
+    return number + shift
+
+
+def _line81_then(filename, number):
+    """imports.81 (a deliberate edit): the inverse: where line `number` now was as at 084bd7a8."""
+    shift = 0
+    for _first, there, new_first, now in MOVED81[filename]:
+        new_last = new_first + now - 1 if now else new_first
+        assert not (now and new_first <= number <= new_last), (filename, number)
+        if new_last < number:
+            shift += now - there
+    return number - shift
+
+
 def test_the_cited_lines_hold_the_code():
     """Each 'file:line' the docs cite holds the code named there, and both the notes and the section cite it.
 
     imports.78 (a deliberate edit): the code is looked for at the cited line as imports.78 moved it (MOVED); the
-    docs still cite it as at 02df15bd, as they say."""
+    docs still cite it as at 02df15bd, as they say.
+
+    imports.81 (a deliberate edit): then moved on by imports.81 (MOVED81)."""
     notes, section = _notes(), _section()
     assert sorted(MOVED) == sorted(set(filename for filename, _number in REFS))
     for (filename, number), code in sorted(REFS.items()):
         lines = _read(LIB, filename).splitlines()
-        now = _line_now(filename, number)
+        now = _line81(filename, _line_now(filename, number))
         assert lines[now - 1].strip() == code, (filename, number, now, lines[now - 1])
         for name, text in (('notes', notes), ('FORK_NOTES', section)):
             assert ('%s:%d' % (filename, number) in text or ':%d' % number in text), (name, filename, number)

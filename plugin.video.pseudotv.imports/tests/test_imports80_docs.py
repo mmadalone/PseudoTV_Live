@@ -115,14 +115,38 @@ def _section():
     return text[start:text.index('\n**', start + len(SECTION))]
 
 
+# imports.81 (a deliberate edit): imports.81 changed lines above some cited ones. MOVED81: per cited file,
+# its changes as `git diff -U0 084bd7a8` gives them, (first line as at 084bd7a8, lines there, first line now,
+# lines now) per change; ~/.claude/plans/imports81/tools/moved81.py prints it. The cited lines are as at
+# 084bd7a8 there (no release between moved them).
+MOVED81 = {
+    'tasks.py': ((35, 0, 36, 1), (223, 0, 225, 12), (382, 0, 396, 9), (394, 1, 416, 2), (400, 1, 423, 1), (420, 9, 443, 1), (435, 0, 451, 1), (437, 9, 453, 1), (451, 1, 459, 2), (455, 0, 465, 1), (456, 0, 467, 2), (461, 0, 474, 172)),
+    'utilities.py': ((21, 0, 22, 1), (173, 0, 175, 3)),
+}
+
+
+def _line81_then(filename, number):
+    """imports.81 (a deliberate edit): where line `number` now was as at 084bd7a8; a found line inside a
+    change would be one imports.81 rewrote, which none is."""
+    shift = 0
+    for _first, there, new_first, now in MOVED81.get(filename, ()):
+        new_last = new_first + now - 1 if now else new_first
+        assert not (now and new_first <= number <= new_last), (filename, number)
+        if new_last < number:
+            shift += now - there
+    return number - shift
+
+
 def _lines():
-    """{name: its line number} of the cited code (commit 2 leaves the library as commit 1 left it)."""
+    """{name: its line number} of the cited code (commit 2 leaves the library as commit 1 left it).
+
+    imports.81 (a deliberate edit): found where the code is now and given as at 084bd7a8 (MOVED81), as cited."""
     found = {}
     for name, fname, code in CODE:
         src = _read(LIB, fname).split('\n')
         hits = [i + 1 for i, line in enumerate(src) if line == code]
         assert len(hits) == 1, (name, hits)
-        found[name] = hits[0]
+        found[name] = _line81_then(fname, hits[0])
     return found
 
 
