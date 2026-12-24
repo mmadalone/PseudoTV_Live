@@ -504,8 +504,8 @@ class Tasks(object):
             return False
         try:
             return bool(xbmcaddon.Addon(addon_id).getSettingBool(spec['setting']))
-        except Exception as e:
-            self.notice('[%s] %s, could not read %s setting %s: %s'%(iid, caller, addon_id, spec['setting'], e))
+        except Exception:   # the always-on line names the setting, never the error text (imports.70 A12)
+            self.notice('[%s] %s, could not read %s setting %s'%(iid, caller, addon_id, spec['setting']))
             return False
 
 

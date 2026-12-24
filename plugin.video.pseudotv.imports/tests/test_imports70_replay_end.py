@@ -1935,6 +1935,30 @@ IMPORTS74_NOTICES = {
     'server.py': (['from logger import notice'],
                   [('HTTP', 'notice', "notice('%s: %s' % (self.__class__.__name__, msg))"),
                    ('HTTP', 'run', "self.notice('run, http server started after %d failed attempts' % (failed,))")]),
+    # imports.81 (a deliberate edit): Tasks' guide-export lines (see the test's docstring).
+    'tasks.py': (['from logger import notice'],
+                [('Tasks', '_exporterReady',
+                  "self.notice('[%s] %s, could not read %s setting %s' % (iid, caller, addon_id, spec['setting']))"),
+                 ('Tasks', '_maybeRefreshAddonExports',
+                  "self.notice('[%s] _maybeRefreshAddonExports, asked %s for a fresh guide export (%s)' % (iid, spec.get('name') or addon_id, age_text))"),
+                 ('Tasks', '_requestExportsNow',
+                  "self.notice('[%s] _requestExportsNow, %s is not installed or enabled, or its own export setting is off: no export asked' % (iid, name))"),
+                 ('Tasks', '_requestExportsNow',
+                  "self.notice('[%s] _requestExportsNow, a %s guide export asked for earlier is still awaited' % (iid, name))"),
+                 ('Tasks', '_requestExportsNow',
+                  "self.notice('[%s] _requestExportsNow, asked %s for a fresh guide export (Refresh, %s)' % (iid, name, age_text))"),
+                 ('Tasks', '_requestExportsNow',
+                  "self.notice('[%s] _requestExportsNow, the %s guide file is only %.1f h old: no new export asked' % (iid, name, file_age_s / 3600.0))"),
+                 ('Tasks', '_requestExportsNow',
+                  "self.notice('_requestExportsNow, a Refresh waits for the first %d minutes after Kodi starts (the add-on may still be writing its own start-up export)' % (replay_helpers.EXPORT_MIN_UPTIME_S // 60))"),
+                 ('Tasks', '_watchRequestedExports',
+                  "self.notice('[%s] _watchRequestedExports, no new guide file within %d minutes of the request (check the add-on is still logged in)' % (iid, (now - w['since']) // 60))"),
+                 ('Tasks', '_watchRequestedExports',
+                  "self.notice('[%s] _watchRequestedExports, the new guide file is written: sync queued' % iid)"),
+                 ('Tasks', '_watchRequestedExports',
+                  "self.notice('[%s] _watchRequestedExports, the new guide file kept changing for %d minutes: no sync queued (the next imports cycle reads it)' % (iid, (now - w['changed_at']) // 60))"),
+                 ('Tasks', 'notice',
+                  "notice('%s: %s' % (self.__class__.__name__, msg))")]),
 }
 
 
@@ -1955,7 +1979,11 @@ def test_only_the_watcher_writes_always_on_lines():
     id and number and a reason word), JSONRPC._noticeError's error answer (jsonrpc.py: the method,
     Kodi's error code and the first 60 characters of its message, never its data) and HTTP.run's
     recovery line (server.py: the number of failed starts). A file's notice calls are counted against
-    its table entry (they were counted against 2)."""
+    its table entry (they were counted against 2). imports.81 (a deliberate edit, the user's choice after
+    the 2026-12-24 install): ten more through Tasks.notice (tasks.py), the guide-export events: the daily
+    request, the Refresh's waits / awaited / add-on off / file too young / asked, the watch's sync
+    queued / kept changing / no new file, and an unreadable export setting. They carry import ids, the
+    add-on's name and setting id, hours and minutes: never a path or an error's text."""
     owner = _owner_map()
     lib = os.path.join(ADDON, 'resources', 'lib')
     for name in sorted(os.listdir(lib)):
