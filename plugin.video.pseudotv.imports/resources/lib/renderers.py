@@ -240,7 +240,7 @@ def render_m3u(m3udata):
             # renderer is exactly symmetric with the parser.
             group_sorted = sorted({g for g in (station.get('group') or []) if g})
             out.append(line_template % (
-                _m3u_attr_escape(station.get('id', '')),   # channel-id (IPTV Simple unique ID override)
+                _m3u_attr_escape(station.get('id', '')),   # channel-id (IPTV Simple 21.10.2 ignores it: its unique ID is hash(name + url), see below)
                 station.get('number', 0),
                 _m3u_attr_escape(station.get('id', '')),
                 _m3u_attr_escape(station.get('name', '')),

@@ -32,6 +32,7 @@ import livesubs_helpers # madteevee (imports fork, imports.67): LiveTV subtitles
 import replayend_helpers # madteevee (imports fork, imports.70): LiveTV replays frozen at their end move on
 from logger import notice # madteevee (imports fork, imports.70): the replay-end watcher's lines that Kodi's log always gets
 import loopguard_helpers # madteevee (imports fork, imports.71): which failures of the service's loops reach Kodi's log
+import address_helpers   # madteevee (imports fork, imports.82): a renamed channel's new address in Kodi
 import checks_helpers    # madteevee (imports fork, imports.76): a finished library scan or clean makes the library check due
 
 class Player(xbmc.Player):
@@ -172,6 +173,7 @@ class Player(xbmc.Player):
         # madteevee (imports fork, imports.70): a line Kodi's log always gets (logger.notice), for
         # the replay-end watcher only: what it watches and what it did must be readable on a box
         # that runs without the add-on's debug logging (the 2026-11-19 TV test left no line).
+        # imports.82: and for the next show of an own channel ('next show: ...'), as rare as a problem.
         return notice('%s: %s'%(self.__class__.__name__,msg))
 
 
@@ -229,7 +231,7 @@ class Player(xbmc.Player):
         self._play_epoch += 1 # madteevee (imports fork, imports.62)
         self.pendingItem.update({'invoked':-1,'pending':False,'item':{}})
         self.log('onPlayBackEnded, pendingItem = %s'%(self.pendingItem))
-        self._onChange(self.playingItem)
+        self._onChange(self.playingItem, self._play_epoch) # imports.82: the end this change is for
 
 
     def onPlayBackStopped(self):
@@ -965,7 +967,7 @@ class Player(xbmc.Player):
 
 
     @threadit
-    def _onChange(self, playingItem={}):
+    def _onChange(self, playingItem={}, epoch=None):
         self.log('_onChange, playingItem = %s'%(playingItem))
         # madteevee (imports fork, imports.60): the programme reached its end. Kodi has
         # already saved its marks for the file, so roll it back now (restore only)
@@ -985,12 +987,21 @@ class Player(xbmc.Player):
                 # → DialogConfirm "Playback failed. One or more items failed to play".
                 # Fix: try the same getCallback recovery __chkCallback uses, and skip
                 # PlayMedia entirely if it still resolves to falsy. The channel goes to
-                # the background overlay instead of popping a user-facing error dialog.
+                # the background overlay instead of popping a user-facing error dialog
+                # (imports.82: and that screen now closes, _endTransition).
                 callback = playingItem.get('callback')
                 if not callback:
                     callback = self.jsonRPC.getCallback(playingItem)
                     if callback: playingItem['callback'] = callback
-                if callback:
+                # madteevee (imports fork, imports.82): the address is the one from the tune; a
+                # channel renamed since has another one, and PlayMedia fails silently on the old.
+                if callback: callback = self._currentAddress(callback, playingItem)[0]
+                # The reads above take a moment: what the viewer started meanwhile wins. An event with
+                # nothing playing (an error right after the end) doesn't stop the next show.
+                if epoch is not None and self._play_epoch != epoch and self.isPlaying():
+                    self.log('_onChange, something else plays by now: no next show')
+                    self.toggleBackground(False)
+                elif callback:
                     # imports.47: transition supervisor — runaway loop-breaker + watchdog arm.
                     # Loop-breaker accounting: for PseudoTV non-filler items, measure how long
                     # the just-ended programme actually played (now - _play_started); a play
@@ -1023,6 +1034,7 @@ class Player(xbmc.Player):
                             self.pendingItem.update({'invoked': time.time(), 'retune_cb': callback, 'retune_attempts': 0})
                 else:
                     self.log('_onChange, [%s], skipping PlayMedia: callback unresolved (would have been PlayMedia(None))'%(playingItem.get('citem',{}).get('id')), xbmc.LOGWARNING)
+                    self._endTransition('no address to play', message=False) # imports.82: nothing will start, so the screen goes
             self._runActions(RULES_ACTION_PLAYER_CHANGE, playingItem.get('citem',{}), playingItem, inherited=self)
         else:
             self.toggleBackground(False)
@@ -1193,6 +1205,36 @@ class Player(xbmc.Player):
             self.log('_chkCallback, state swapped under us; dropping write (next tick will retry)', xbmc.LOGINFO)
 
 
+    def _currentAddress(self, callback, playingItem):
+        # madteevee (imports fork, imports.82): (the address to play, address_helpers.SAME / MOVED /
+        # GONE). IPTV Simple makes a channel's address from its name and link, so a channel renamed
+        # while it plays leaves the address remembered from the tune dead: Kodi logs an error and
+        # tells Python nothing (2026-12-24: the 'Up next' screen stayed with nothing playing). Checked
+        # before every PlayMedia of the next show. Not PseudoTV, or no answer: the address as it is.
+        if not playingItem.get('isPseudoTV'): return callback, address_helpers.SAME
+        try: address, state = address_helpers.current(callback, playingItem.get('chid'), self.jsonRPC.getPVRChannelUIDs,
+                                                      self.jsonRPC.getPVRChannelsGuide, Globals._decodePlot)
+        except Exception as e:
+            self.log('_currentAddress, failed! %s'%(e), xbmc.LOGERROR)
+            return callback, address_helpers.SAME
+        if state == address_helpers.MOVED:
+            playingItem['callback'] = address
+            self.notice("next show: the channel's address in Kodi changed (it was renamed): %s -> %s"
+                        %(address_helpers.channel_uid(callback), address_helpers.channel_uid(address)))
+        return address, state
+
+
+    def _endTransition(self, reason, message=True):
+        # madteevee (imports fork, imports.82): the next show will not start: disarm, close the 'Up
+        # next' screen (before, it stayed until the viewer did something) and say so. show=True: the
+        # message is the answer to a screen that goes away, whatever 'Notify while playing' says.
+        # message=False: no address was ever known (a one-off play that ended), which is no error.
+        self.pendingItem['invoked'] = -1
+        self.notice('next show: given up (%s); the screen is closed'%(reason))
+        self.toggleBackground(False)
+        if message: DIALOG.notificationDialog(LANGUAGE(32000), show=True)
+
+
     def _chkTransition(self):
         # imports.47: channel-transition supervisor (watchdog + loop-breaker recovery).
         # Called every ~1s from Monitor._chkIdle's not-playing branch — i.e. it runs
@@ -1234,21 +1276,18 @@ class Player(xbmc.Player):
         if (time.time() - inv) < timeout: return
         attempts = self.pendingItem.get('retune_attempts', 0)
         if attempts >= TRANSITION_MAX_RETRIES:
-            self.log('_chkTransition, giving up after %s recovery attempts — '
-                     'channel left on background overlay; operator can change channel'
-                     %(attempts), xbmc.LOGWARNING)
-            self.pendingItem['invoked'] = -1
-            DIALOG.notificationDialog(LANGUAGE(32000))
-            return
+            return self._endTransition('nothing started after %s more tries'%(attempts))
         cb = self.pendingItem.get('retune_cb') or self.playingItem.get('callback')
-        if not cb:
-            self.log('_chkTransition, no retune_cb available — disarming', xbmc.LOGWARNING)
-            self.pendingItem['invoked'] = -1
-            return
-        self.pendingItem['retune_attempts'] = attempts + 1
-        self.pendingItem['invoked']         = time.time()
-        self.log('_chkTransition, recovery re-fire #%s after %ss stall — PlayMedia(%s)'
-                 %(attempts + 1, int(time.time() - inv), cb), xbmc.LOGWARNING)
+        if not cb: return self._endTransition('no address to play', message=False)
+        # madteevee (imports fork, imports.82): the address is checked again before each try, so a
+        # rename that reached Kodi meanwhile is picked up. A channel still gone after a full wait is
+        # given up at once. The check takes a moment: what started (or a zap) meanwhile wins.
+        cb, state = self._currentAddress(cb, self.playingItem)
+        if self.isPlaying() or self.pendingItem.get('invoked') != inv: return
+        if state == address_helpers.GONE: return self._endTransition('the channel is no longer in Kodi')
+        now = time.time()
+        self.pendingItem.update({'retune_attempts': attempts + 1, 'invoked': now, 'retune_cb': cb})
+        self.notice('next show: nothing plays after %d s, tuning the channel (try %d of %d)'%(now - inv, attempts + 1, TRANSITION_MAX_RETRIES))
         BUILTIN.executebuiltin('PlayMedia(%s)'%(cb))
 
 
@@ -1316,8 +1355,13 @@ class Player(xbmc.Player):
             BUILTIN.executebuiltin("Dialog.Close(all)")
             self.background = Background(BACKGROUND_XML, ADDON_PATH, "default", player=self)
             self.background.show()
-        elif not state and hasattr(self.background,'close'):
-            self.background = self.background.close()
+        elif not state:
+            # madteevee (imports fork, imports.82): read once and cleared before it closes: the idle loop
+            # can give up (_endTransition) while a show starts on another thread, and whichever came
+            # second closed None, an error that ended _onPlay before it knew the new show.
+            background, self.background = self.background, None
+            if background is None: return
+            background.close()
         else: return
         self.log("toggleBackground, state = %s, background = %s"%(state,self.background))
 

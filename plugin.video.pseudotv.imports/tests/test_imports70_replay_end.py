@@ -1983,7 +1983,9 @@ def test_only_the_watcher_writes_always_on_lines():
     the 2026-12-24 install): ten more through Tasks.notice (tasks.py), the guide-export events: the daily
     request, the Refresh's waits / awaited / add-on off / file too young / asked, the watch's sync
     queued / kept changing / no new file, and an unreadable export setting. They carry import ids, the
-    add-on's name and setting id, hours and minutes: never a path or an error's text."""
+    add-on's name and setting id, hours and minutes: never a path or an error's text. imports.82 (a deliberate
+    edit): three more through Player.notice, the next show of a Custom channel ('next show: ...'): its address
+    in Kodi changed (the two channel numbers), another try (seconds, counts) and giving up (a fixed reason)."""
     owner = _owner_map()
     lib = os.path.join(ADDON, 'resources', 'lib')
     for name in sorted(os.listdir(lib)):
@@ -2007,6 +2009,16 @@ def test_only_the_watcher_writes_always_on_lines():
     pause = [c for c in calls if ast.unparse(c.func) == 'notice' and owner(c) == ('Service', '_kodiRestart')][0]
     assert {n.id for n in ast.walk(pause) if isinstance(n, ast.Name)} == {'notice', 'reason'}
     mine = [c for c in calls if ast.unparse(c.func) == 'self.notice']
+    handover = [c for c in mine if owner(c)[1] in ('_currentAddress', '_endTransition', '_chkTransition')]
+    mine = [c for c in mine if c not in handover]
+    assert sorted(ast.unparse(c) for c in handover) == sorted([
+        "self.notice(\"next show: the channel's address in Kodi changed (it was renamed): %s -> %s\" % "
+        "(address_helpers.channel_uid(callback), address_helpers.channel_uid(address)))",
+        "self.notice('next show: given up (%s); the screen is closed' % reason)",
+        "self.notice('next show: nothing plays after %d s, tuning the channel (try %d of %d)' % (now - inv, attempts + 1, TRANSITION_MAX_RETRIES))"])
+    reasons = [c.args[0] for c in calls if ast.unparse(c.func) == 'self._endTransition']
+    assert sorted(ast.unparse(r) for r in reasons) == ["'no address to play'", "'no address to play'",
+                                                       "'nothing started after %s more tries' % attempts", "'the channel is no longer in Kodi'"]
     assert sorted({owner(c)[1] for c in mine}) == ['_chkReplayEnd', '_lookupReplayEnd', '_moveReplayEnd', '_replayEndOpen',
                                                    '_runReplayEnd']
     allowed_names = {'facts', 'new', 'now', 'bid', 'why', 'target', 'before', 'outcome', 'replayend_helpers'}

@@ -254,6 +254,18 @@ class JSONRPC(object):
         return ((self.sendJSON(param, delay=False) or {}).get('result') or {}).get('channels') or []
 
 
+    # madteevee (imports fork, imports.82): is a remembered channel address still in Kodi
+    # (address_helpers)? The numbers alone are read at every show change; the guide entries, which
+    # say which Custom channel is which, only when the address is missing. delay=False as above.
+    def getPVRChannelUIDs(self, properties=()):
+        param = {"method":"PVR.GetChannels","params":{"channelgroupid":"alltv","properties":["uniqueid"] + list(properties)}}
+        return ((self.sendJSON(param, delay=False) or {}).get('result') or {}).get('channels') or []
+
+
+    def getPVRChannelsGuide(self):
+        return self.getPVRChannelUIDs(("broadcastnow","broadcastnext"))
+
+
     def isBroadcastPlayable(self, broadcastid):
         param = {"method":"PVR.GetBroadcastIsPlayable","params":{"broadcastid":broadcastid}}
         return (self.sendJSON(param, delay=False) or {}).get('result') is True

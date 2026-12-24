@@ -1,7 +1,7 @@
 """Unit tests for the imports.47 transition supervisor (watchdog + loop-breaker).
 
-Mirrors the production logic from services.Player._chkTransition and the
-supervisor block inside services.Player._onChange. services.py cannot be
+Runs the real services.Player._chkTransition (imports.82: compiled out of the source; it was a copy)
+and mirrors the supervisor block inside services.Player._onChange. services.py cannot be
 imported directly in the test environment because overlay.py reads
 xbmcgui.ControlList at module load time and that class isn't in the vendored
 xbmcgui stub — same convention as test_chkcallback_cas.py / test_overlay_lock.py:
@@ -29,6 +29,9 @@ import types
 
 import pytest
 
+import address_helpers
+from kodi_faithful import compile_method
+
 
 # Production constants (mirrored — drift caught by test_constants_has_*).
 TRANSITION_LOOP_THRESHOLD = 3
@@ -39,37 +42,20 @@ TRANSITION_MAX_RETRIES    = 5
 
 
 def _chkTransition_mirror(self):
-    """Mirror of services.Player._chkTransition (imports.47).
-
-    Faithful to the production implementation; any change to production must
-    also be reflected here (or the mirror retired once services.py becomes
-    test-importable). Source-scan tests below guard the structural shape so
-    drift becomes a test failure rather than silent.
-    """
-    inv = self.pendingItem.get('invoked', -1)
-    if inv <= 0:
-        if self.pendingItem.get('retune_attempts', 0) != 0:
-            self.pendingItem['retune_attempts'] = 0
-        return
-    if self.isPlaying(): return
-    if self._builtin.isBusyDialog(): return
-    timeout = self._settings.getSettingInt('Playback_Timeout') or 45
-    if (self._now() - inv) < timeout: return
-    attempts = self.pendingItem.get('retune_attempts', 0)
-    if attempts >= self._max_retries:
-        self.log('_chkTransition, giving up after %s attempts' % attempts)
-        self.pendingItem['invoked'] = -1
-        self._dialog.notificationDialog(self._language(32000))
-        return
-    cb = self.pendingItem.get('retune_cb') or self.playingItem.get('callback')
-    if not cb:
-        self.log('_chkTransition, no retune_cb available')
-        self.pendingItem['invoked'] = -1
-        return
-    self.pendingItem['retune_attempts'] = attempts + 1
-    self.pendingItem['invoked']         = self._now()
-    self.log('_chkTransition, recovery re-fire')
-    self._builtin.executebuiltin('PlayMedia(%s)' % cb)
+    """The real services.Player._chkTransition run on the stub. imports.82 (a deliberate edit): this was a
+    copy of the method; it is now compiled out of services.py with what it calls, so it can't drift. The
+    stub's Kodi gives no channel list (address_helpers: the address stays as it is); the moved-address
+    behaviour has its own tests in test_imports82_moved_address.py."""
+    names = dict(BUILTIN=self._builtin, SETTINGS=self._settings, DIALOG=self._dialog, LANGUAGE=self._language,
+                 TRANSITION_MAX_RETRIES=self._max_retries, time=types.SimpleNamespace(time=self._now),
+                 address_helpers=address_helpers, Globals=types.SimpleNamespace(_decodePlot=lambda plot: {}),
+                 xbmc=types.SimpleNamespace(LOGERROR=3))
+    for name in ('_currentAddress', '_endTransition', '_chkTransition'):
+        setattr(self, name, types.MethodType(compile_method('services.py', 'Player', name, **names), self))
+    self.jsonRPC = types.SimpleNamespace(getPVRChannelUIDs=lambda: [], getPVRChannelsGuide=lambda: [])
+    self.notice  = self._log_calls.append
+    self.toggleBackground = self._background_calls.append
+    self._chkTransition()
 
 
 def _onChange_supervisor_mirror(self, playingItem, callback):
@@ -128,7 +114,7 @@ def _make_stub(*, pendingItem=None, playingItem=None,
         'Seek_Tolerance':   seek_tolerance,
     }.get(key, 0))
     dialog = types.SimpleNamespace(
-        notificationDialog=lambda msg: notification_calls.append(msg),
+        notificationDialog=lambda msg, show=None: notification_calls.append(msg),
     )
 
     stub = types.SimpleNamespace(
@@ -149,6 +135,7 @@ def _make_stub(*, pendingItem=None, playingItem=None,
     stub._executebuiltin_calls = executebuiltin_calls
     stub._notification_calls   = notification_calls
     stub._log_calls            = log_calls
+    stub._background_calls     = []
     return stub
 
 
@@ -234,6 +221,7 @@ def test_chkTransition_gives_up_at_cap():
     assert s._executebuiltin_calls == []
     assert s.pendingItem['invoked'] == -1
     assert len(s._notification_calls) == 1
+    assert s._background_calls == [False]   # imports.82: the 'Up next' screen closes (it stayed before)
 
 
 def test_chkTransition_disarms_when_no_callback_available():
@@ -247,6 +235,7 @@ def test_chkTransition_disarms_when_no_callback_available():
     _chkTransition_mirror(s)
     assert s._executebuiltin_calls == []
     assert s.pendingItem['invoked'] == -1
+    assert s._background_calls == [False]   # imports.82
 
 
 def test_chkTransition_falls_back_to_playingItem_callback():
