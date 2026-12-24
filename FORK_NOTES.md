@@ -653,6 +653,30 @@ In addition to the per-commit patches against the `plugin.video.pseudotv.live` u
 - Undoing it: stop Kodi, move the live copy back to 084bd7a8 (imports.80), then start Kodi. Nothing to migrate.
 - Live checks (after the Kodi restart you approve): kodi.log says 'v0.8.0+imports.81 installed' and no add-on ERROR follows. About an hour later (the file over an hour old) ↻ Refresh on the Movistar+ row: the log says 'asked Movistar+ for a fresh guide export (Refresh, ...)', `epg.xml` is rewritten within about a minute, then 'the new guide file is written: sync queued'. The paused path shows itself in later checks: '(..., a video is paused)'.
 
+**Renamed channel keeps playing (imports.82):**
+
+- Why: on 2026-12-24 at 08:35:41 the TV stayed on the 'Up next' screen with nothing playing. "Christmas TV" had been renamed "X-Mas TV" while it played. IPTV Simple makes a channel's number, and so its address in Kodi, from its name and its link (`Channels.cpp` `GenerateChannelId`; 117147083 became 1251242171, both recomputed exactly; the `channel-id` attribute is not read). `Player` remembered the address from the tune: Kodi can't find it ("Error filling PVR item details") and tells Python nothing, `_chkTransition` (imports.47) repeated the same dead address every `Playback_Timeout` (90 s here), and giving up left the screen on purpose.
+- The fix (lines as at d000aac4):
+  1. F1 `address_helpers.py:65` `current()` (new, pure): is the number in the remembered address still among Kodi's channels? If not, the channel is found by its permanent id in the guide entries' hidden payload (`address_helpers.py:53` `find_uid`, never by name) and the same address is used with its new number. A read without rows leaves the address as it is. `services.py:1208` `_currentAddress` is called by `_onChange` (`services.py:998`) and before every retry (`services.py:1285`). Reads: `jsonrpc.py:260` `getPVRChannelUIDs` (numbers only, at every show change) and `jsonrpc.py:265` `getPVRChannelsGuide` (only when the address is missing).
+  2. F2 `services.py:1227` `_endTransition`: disarms, closes the screen, shows the message and writes one line. After the last retry, when the channel is no longer in Kodi after one full `Playback_Timeout`, and, without the message, when no address is known at all (a one-off play that ended).
+  3. F3 `services.py:1362` `toggleBackground`: the reference is read once and cleared before the screen closes, so two closes at the same moment do no harm. `services.py:1001`: `_onChange` takes the playback number of the end it is for; when something else plays after its reads, it tunes nothing, arms nothing and closes the screen. `_chkTransition` checks the same after its read.
+  4. F4 `Player.notice`: 'next show: the channel's address in Kodi changed ...', '... nothing plays after 90 s, tuning the channel (try n of 5)', '... given up (...)'. They reach Kodi's log with debug logging off.
+- Decisions (the user's, 2026-12-24): the 16:12 and 16:24 'Up next' screens of the same day (20 s and 16 s, then the show started) are put down to slow files on the network shares, not to this; go live the same evening on the user's word, so the next-day check covers imports.81 and imports.82; built without a workflow, with one independent review.
+- Behaviour changes (flagged in the plan):
+  - A channel renamed while it plays goes on with its next show.
+  - After giving up you are back in Kodi's menus with a short message.
+  - A channel removed or switched off while you watch it: the screen closes one `Playback_Timeout` after the show ends.
+  - Unchanged: an ordinary show change (the same command, one cheap read more), the waits, the number of retries, LiveTV, radio; no new setting.
+- Left out (with reasons):
+  - A stable address across a rename: IPTV Simple computes it and nothing overrides it.
+  - A shorter wait: it is the user's setting, and slow disks may need it.
+  - Back on the 'Up next' screen still doesn't cancel the retries, and in queue playback the screen can stay after the last item (both as before): on the to-do list.
+  - A channel tuned from a group made in Kodi itself: Kodi takes the renamed channel for a new one, not in that group, so the screen closes after the tries. The box has no such group.
+  - `getCallback`'s fallback lookup still needs the name too: by id alone it would tune the channel after a one-off play.
+- Tests: `test_imports82_moved_address.py` (36), `test_imports82_docs.py` (7). Proof: on 075c2625 the behaviour tests fail (`~/.claude/plans/imports82/tools/proof-run.txt`). Deliberate edits (imports.82) to `test_transition_supervisor.py` (it runs the real `_chkTransition`, not a copy), `test_imports70_replay_end.py` (the always-on lines) and the docs tests of imports.71-81.
+- Undoing it: stop Kodi, move the live copy back to 075c2625 (imports.81), then start Kodi. Nothing to migrate.
+- Live checks (after the Kodi restart you approve): kodi.log says 'v0.8.0+imports.82 installed' and no add-on ERROR follows. Then play an own channel, rename it in the dashboard, let the show end: the next show starts by itself and the log says "next show: the channel's address in Kodi changed". Rename it back the same way.
+
 **Maintenance posture**: the imports addon does NOT rebase against upstream — it's a one-time fork that diverged from `plugin.video.pseudotv.live` after the `madteevee-on-nightly` rebase. Forward-ports from upstream into imports/ happen manually when needed.
 
 **Eventual replacement plan** (operator-stated, not yet executed): replace `plugin.video.pseudotv.live` with the imports addon. The plan is to deprecate the live sibling once imports has full burn-in confidence. Migration concerns: Kodi addon_data path rename, addon ID change throughout the codebase, M3U URL rewrites for already-emitted Custom channels, pvr.iptvsimple instance config. Deferred for a dedicated session.
