@@ -138,16 +138,8 @@ def _news():
     return _addon().find('.//news').text
 
 
-def _news_block():
-    """imports.76's block of the news: its header line and its lines, up to imports.75's header.
-
-    imports.77 (a deliberate edit): it no longer leads the news (imports.77's block does), so it is cut from its own
-    header.
-
-    imports.80 (a deliberate edit): imports.75's block left the news, so imports.76's is the last one: cut from its
-    own header to the end (the news ends without a newline)."""
-    news = _news()
-    return news[news.index('v%s\n' % VERSION):]
+# imports.83 (a deliberate edit): imports.76's block left the news (Kodi's 1,500 characters), and its _news_block
+# reader went with it; its changelog entry keeps saying it.
 
 
 def _entry():
@@ -240,7 +232,8 @@ def test_one_version_everywhere():
     # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
     version = _addon().get('version')
     assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > 76
-    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
+    # imports.83 (a deliberate edit): imports.76's block left the news; its changelog entry keeps saying it.
+    assert 'v%s' % VERSION not in _news()
     text = _read(ADDON, 'changelog.txt')
     assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
@@ -265,11 +258,11 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     assert len(news) <= NEWS_LIMIT
     # imports.81 (a deliberate edit): imports.81's block leads, before the blocks listed above; none left the news.
     # imports.82 (a deliberate edit): imports.82's block leads, before the blocks listed above; none left the news.
+    # imports.83 (a deliberate edit): imports.83's block leads, before the blocks listed above; imports.76's left the news.
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.82', 'v0.8.0+imports.81', 'v0.8.0+imports.80', 'v0.8.0+imports.79',
-        'v0.8.0+imports.78', 'v0.8.0+imports.77', 'v0.8.0+imports.76']
-    assert _news_block() == 'v%s\n%s' % (VERSION, '\n'.join(NEWS))
-    assert len(_news_block()) <= BLOCK_LIMIT
+        'v0.8.0+imports.83', 'v0.8.0+imports.82', 'v0.8.0+imports.81', 'v0.8.0+imports.80', 'v0.8.0+imports.79',
+        'v0.8.0+imports.78', 'v0.8.0+imports.77']
+    assert 'v%s' % VERSION not in news and [line for line in NEWS if line in news] == []
     assert not news.endswith('\n')
     text = _read(ADDON, 'changelog.txt')
     for gone in ('75', '74', '73', '72', '71'):
@@ -288,7 +281,8 @@ def test_the_pop_up_says_what_you_will_notice():
 def test_the_news_and_the_pop_up_name_each_noticeable_change_in_plain_words():
     """Each change the plan says the user will notice is in both; neither holds a code word (the version headers
     aside)."""
-    for name, text in (('news', _news_block().split('\n', 1)[1]), ('pop-up', '\n'.join(POPUP))):
+    # imports.83 (a deliberate edit): imports.76's block left the news; the pop-up is what is left to read
+    for name, text in (('pop-up', '\n'.join(POPUP)),):
         for words in NOTICED:
             assert words in text, (name, words)
         for code in CODE_WORDS:
@@ -535,7 +529,8 @@ def release_texts():
     its FORK_NOTES section, its lines in the library (each comment run naming the release, with the line after it),
     its comments in settings.xml and its strings in strings.po; its test files and its spots in the test files it
     changed (kodi_faithful.py's docstring line among them)."""
-    prose = {'news': _news_block(), 'changelog': _entry(), 'FORK_NOTES': _section()}
+    # imports.83 (a deliberate edit): imports.76's block left the news; the news as it is now is scanned instead
+    prose = {'news': _news(), 'changelog': _entry(), 'FORK_NOTES': _section()}
     for name in CHANGED:
         for at, text in marked_lines(_read(LIB, name)).items(): prose['%s:%d' % (name, at)] = text
     settings = _read(ADDON, 'resources', 'settings.xml')

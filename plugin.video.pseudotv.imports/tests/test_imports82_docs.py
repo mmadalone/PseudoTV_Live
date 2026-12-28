@@ -79,9 +79,12 @@ def _news():
 
 
 def _news_block():
-    """imports.82's block of the news: its header line and its line, up to the release before's header."""
+    """imports.82's block of the news: its header line and its line, up to the release before's header.
+
+    imports.83 (a deliberate edit): it no longer leads the news (imports.83's block does), so it is cut from its own
+    header."""
     news = _news()
-    return news[:news.index('v%s\n' % OLDER[0])]
+    return news[news.index('v%s\n' % VERSION):news.index('v%s\n' % OLDER[0])]
 
 
 def _entry():
@@ -105,24 +108,29 @@ def _tests(fname):
 
 
 def test_one_version_everywhere():
-    assert _addon().get('version') == VERSION
-    assert _news().startswith('v%s\n' % VERSION)
+    # imports.83 (a deliberate edit): imports.82 is no longer the newest release. Its entry and its news block are
+    # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    version = _addon().get('version')
+    assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > RELEASE
+    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
     text = _read(ADDON, 'changelog.txt')
-    assert changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
-    assert text.count('\nv.%s\n' % VERSION) == 1
+    assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     news = _news()
     assert len(news) <= NEWS_LIMIT and not news.endswith('\n')
-    assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == ['v%s' % version for version in (VERSION,) + OLDER]
+    assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
+        'v0.8.0+imports.%d' % (RELEASE + 1)] + ['v%s' % version for version in (VERSION,) + OLDER[:5]]
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
-    assert len(news) - len(_news_block()) == OLDER_BLOCKS
+    # imports.83 (a deliberate edit): imports.83's block leads; of the six older blocks imports.76's left the news
+    assert len(news) - news.index('v%s\n' % OLDER[0]) == 889 and OLDER_BLOCKS == 1392
 
 
 def test_the_pop_up_says_what_you_will_notice_in_plain_words():
-    popup = changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt'))
-    assert popup == 'v.%s\n%s' % (VERSION, '\n'.join(POPUP)) and len(popup) < 2500
+    # imports.83 (a deliberate edit): the pop-up part of imports.82's entry, no longer the newest
+    popup = _entry().split('--- engineering notes ---', 1)[0]
+    assert popup == 'v.%s\n%s\n' % (VERSION, '\n'.join(POPUP)) and len(popup) < 2500
     texts = (('news', '\n'.join(NEWS)), ('pop-up', '\n'.join(POPUP)))
     for name, text in texts:
         assert not [w for w in NOTICED if w not in text], name

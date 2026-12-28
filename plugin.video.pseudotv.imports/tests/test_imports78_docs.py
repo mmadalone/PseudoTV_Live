@@ -303,15 +303,16 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     assert len(news) <= NEWS_LIMIT
     # imports.81 (a deliberate edit): imports.81's block leads, before the blocks listed above; none left the news.
     # imports.82 (a deliberate edit): imports.82's block leads, before the blocks listed above; none left the news.
+    # imports.83 (a deliberate edit): imports.83's block leads, before the blocks listed above; imports.76's left the news.
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.%d' % (RELEASE + 4), 'v0.8.0+imports.%d' % (RELEASE + 3), 'v0.8.0+imports.%d' % (RELEASE + 2), 'v0.8.0+imports.%d' % (RELEASE + 1)] + [
-        'v%s' % version for version in (VERSION,) + OLDER[:2]]
+        'v0.8.0+imports.%d' % (RELEASE + 5), 'v0.8.0+imports.%d' % (RELEASE + 4), 'v0.8.0+imports.%d' % (RELEASE + 3), 'v0.8.0+imports.%d' % (RELEASE + 2), 'v0.8.0+imports.%d' % (RELEASE + 1)] + [
+        'v%s' % version for version in (VERSION,) + OLDER[:1]]
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT
-    assert len(news) - news.index('v%s\n' % OLDER[0]) == 702     # the two older blocks still there, as they were
+    assert len(news) - news.index('v%s\n' % OLDER[0]) == 199     # the one older block still there, as it was (imports.83)
     assert not news.endswith('\n')
     text = _read(ADDON, 'changelog.txt')
-    for gone in range(71, RELEASE - 2):
+    for gone in range(71, RELEASE - 1):
         assert 'v0.8.0+imports.%d' % gone not in news, gone
         assert text.count('\nv.0.8.0+imports.%d\n' % gone) == 1, gone
 

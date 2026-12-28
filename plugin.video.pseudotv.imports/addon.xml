@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.82" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.83" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -73,7 +73,9 @@
         <source>https://github.com/PseudoTV/PseudoTV_Live</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
         <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-        <news>v0.8.0+imports.82
+        <news>v0.8.0+imports.83
+- Fixed: an empty "Up next" square no longer flashes when you switch to one of your own channels.
+v0.8.0+imports.82
 - Fixed: a channel renamed while it plays now goes on with its next show by itself.
 v0.8.0+imports.81
 - Fixed: the Movistar+ guide file stays fresh: a paused video no longer blocks its daily update, and Refresh on the dashboard now asks Movistar+ for a new one.
@@ -87,13 +89,7 @@ v0.8.0+imports.78
 - Note: nothing changes on the TV.
 v0.8.0+imports.77
 - Changed: the hourly check of your own channels' guides uses far less memory: it no longer loads the whole TV guide.
-- Note: nothing changes on the TV, and there is no new setting.
-v0.8.0+imports.76
-- Changed: Kodi keeps less memory: the TV guide is read once, in a light way, and no idle copy of it is kept.
-- Changed: your own channels' guides are checked every hour (a setting), and a top-up that failed is tried again.
-- Changed: the library check runs when your library changes (a setting), no longer every 12 hours.
-- Fixed: an open dialog no longer costs a channel its top-up, and channels keep their place in their playlists.
-- Fixed: rating details are kept in the TV guide.</news>
+- Note: nothing changes on the TV, and there is no new setting.</news>
         <reuselanguageinvoker>true</reuselanguageinvoker>
         <assets>
             <icon>resources/images/icon.png</icon>
