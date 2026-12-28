@@ -168,26 +168,13 @@ class Replay(xbmcgui.WindowXMLDialog):
         return None
 
 
-class Overlay(object):
-    channelBug = None
-    vignette   = None
-    # imports.18: cntrlManager moved to __init__ (instance attr). Class-level
-    # mutable defaults are a Python footgun — if two Overlay instances ever
-    # co-existed (which they used to, during the toggleOverlay race fixed by
-    # services.py:_overlay_lock), they shared the same dict. With the lock
-    # the race is closed at the Player layer, but this is defense in depth:
-    # any future code path that constructs Overlay directly should still get
-    # an instance-local control tracker.
-
-    def __init__(self, *args, **kwargs):
-        self.player     = kwargs.get('player', None)
-        self.service    = self.player.service
-        self.jsonRPC    = self.player.jsonRPC
-        self.runActions = self.player.runActions
-        self.citem      = self.player.playingItem.get('citem',{})
-        self.fitem      = self.player.playingItem.get('fitem',{})
-        self.nitem      = self.player.playingItem.get('nitem',{})
-        self.resources  = Resources(service=self.service)
+class OnNextCard(object):
+    # madteevee (imports fork, imports.84): the "Up next" card itself, moved out of Overlay (with the same calls
+    # to Kodi), so that your own channels (Overlay) and live TV (LiveOnNext) draw the same one. It makes, shows, watches, hides
+    # and removes the controls; when to show it and what is in it is its two users' business.
+    def __init__(self, player):
+        self.player  = player
+        self.service = player.service
         self.cntrlManager = {}
         # madteevee (imports fork, imports.64): Up next is drawn here, on the video window, as
         # controls that never take focus (it was a modal dialog that took every key). Its own
@@ -202,27 +189,8 @@ class Overlay(object):
         
         self.window     = xbmcgui.Window(12005) 
         self.window_w, self.window_h = WH
-        
-        #vignette rules
-        self.enableVignette = False
-        self.defaultView    = self.jsonRPC.getViewMode()
-        self.vinView        = self.defaultView
-        self.vinImage       = ''
-        
-        #channelBug rules
-        self.enableChannelBug = SETTINGS.getSettingBool('Enable_ChannelBug')
-        # madteevee (imports fork, imports.74, upstream 4c58e817): named channelBugDiffuse, the name
-        # the ShowChannelBug rule (rules.py) reads and sets; as forceBugDiffuse the rule's first
-        # read raised AttributeError and its colour choice was never used.
-        self.channelBugDiffuse = SETTINGS.getSettingBool('Force_Diffuse')
-        self.channelBugColor  = '0x%s'%((SETTINGS.getSetting('ChannelBug_Color') or 'FFFFFFFF'))
-        self.channelBugFade   = SETTINGS.getSettingInt('ChannelBug_Transparency')
-        
-        try:    self.channelBugX, self.channelBugY = literal_eval(SETTINGS.getSetting("Channel_Bug_Position_XY")) #user
-        except Exception: self.channelBugX, self.channelBugY = abs(int(self.window_w // 9) - self.window_w) - 128, abs(int(self.window_h // 16) - self.window_h) - 128 #auto        
 
-        
-        
+
     def log(self, msg, level=xbmc.LOGDEBUG):
         return log('%s: %s'%(self.__class__.__name__,msg),level)
 
@@ -266,9 +234,203 @@ class Overlay(object):
             self.log('_delControl, %s'%(control))
             try: self.window.removeControl(control)
             except Exception as e: self.log('_delControl failed! control = %s %s'%(control, e), xbmc.LOGERROR)
-            self.cntrlManager.pop(control)  
-            
-            
+            self.cntrlManager.pop(control)
+
+
+    def _onNextPlaying(self): return True
+
+
+    def _onNextCreate(self, names):
+        # Created once with blank content; the visible condition keeps them hidden until
+        # ONNEXT_RUNNING is 'true'. Python controls on Window(12005) live in the skin's
+        # window, so textures are absolute paths and positions (1080 grid, like the Move
+        # tool's preview) are moved to the skin's grid. Returns True when it made any.
+        # madteevee (imports fork, imports.83): added hidden; _showOnNext makes them visible. Added as
+        # shown, the first redraw that found the condition false played the 'Hidden' fade: an empty blue
+        # frame for 240 ms at every channel change and at every new show.
+        x, y = onnext_helpers.position(self.player.onNextPosition, self.window_w, self.window_h)
+        try:    fx, fy = onnext_helpers.grid(self.window.getWidth(), self.window.getHeight())
+        except Exception: fx, fy = 1.0, 1.0
+        rect = onnext_helpers.layout(x, y, fx, fy)
+        made = False
+        for name in names:
+            if name in self._onNextControls: continue
+            place = rect[onnext_helpers.PLACES.get(name, name)]
+            # the frame's middle is see-through; the art fills it (scale) like the old border hugged it
+            if   name == 'frame': control = xbmcgui.ControlImage(*place, ' ', aspectRatio=onnext_helpers.FRAME_ASPECT)
+            elif name == 'art':   control = xbmcgui.ControlImage(*place, ' ', aspectRatio=onnext_helpers.ART_ASPECT)
+            # madteevee (imports fork, imports.84): live TV's card has the channel logo on a dark backing under the art
+            elif name == 'back':  control = xbmcgui.ControlImage(*place, ' ', aspectRatio=onnext_helpers.FRAME_ASPECT)
+            elif name == 'logo':  control = xbmcgui.ControlImage(*place, ' ', aspectRatio=onnext_helpers.LOGO_ASPECT)
+            # madteevee (imports fork, imports.72): the text and its shadow are labels ('' is the label text, the 5th
+            # argument). A label draws each [CR] line one font line apart and cuts only a too-wide line with "...".
+            # The text box wrapped a first line wider than 960 px, and its 70 px then clipped the Next line away
+            # (2026-11-21). Python labels have no shadow setting, so the dim-grey copy 1 px right and down stays.
+            elif name == 'shadow': control = xbmcgui.ControlLabel(*place, '', onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)
+            else:                  control = xbmcgui.ControlLabel(*place, '', onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)
+            self._addControl(control, visible=False)
+            if not self._hasControl(control): continue
+            control.setVisibleCondition(onnext_helpers.condition(ONNEXT_RUNNING))
+            control.setAnimations(onnext_helpers.animations(*rect['frame'][:2]))
+            if name == 'frame':
+                control.setImage(os.path.join(MEDIA_LOC,onnext_helpers.FRAME_IMAGE))
+                control.setColorDiffuse(onnext_helpers.FRAME_COLOR)
+            elif name == 'back':
+                control.setImage(os.path.join(MEDIA_LOC,onnext_helpers.BACK_IMAGE))
+                control.setColorDiffuse(onnext_helpers.BACK_COLOR)
+            self._onNextControls[name] = control
+            made = True
+        return made
+
+
+    def _onNextShow(self, names, content, watch, epoch=None):
+        # madteevee (imports fork, imports.84): out of _showOnNext, for both kinds of card. `names`: the controls
+        # to show, bottom to top; `content`: {name: picture or text}; `watch`(token, epoch, idle) sees to it
+        # that _waitOnNext runs; `epoch`: the playback the card is for (None: the one playing now). True when
+        # it shows.
+        with self._onNextLock:
+            if self._onNextClosed or self._onNextVisible: return False
+            xbmcgui.Window(10000).setProperty(ONNEXT_RUNNING,'false')
+            made = self._onNextCreate(names)
+        # Controls made just now (a mode change, or open() could not): let Kodi draw them hidden
+        # first, else they pop in without the zoom and fade (see _prepareOnNext).
+        if made and self.service._shutdown(onnext_helpers.SETTLE_WAIT): return False
+        with self._onNextLock:
+            if self._onNextClosed or self._onNextVisible: return False # closed while it waited
+            if epoch is None: epoch = self.player._play_epoch
+            elif epoch != self.player._play_epoch: return False # another playback by now
+            for name, control in list(self._onNextControls.items()):
+                if name not in names: self._setVisible(control, False) # mode 1 after mode 2 (a settings change)
+                elif name in ('shadow','text'): control.setLabel(content[name]) # madteevee (imports fork, imports.72): labels (no setText)
+                elif name in content: control.setImage(content[name])
+            for name in names:
+                if name in self._onNextControls: self._setVisible(self._onNextControls[name], True)
+            if not self._onNextControls:
+                self.log('toggleOnNext, no controls, not shown', xbmc.LOGERROR)
+                return False
+            token = self._onNextToken + 1
+            self._onNextToken, self._onNextVisible = token, True
+            try: watch(token, epoch, BUILTIN.getIdle()) # before the card shows: never a card with nothing to hide it
+            except Exception as e:
+                self._onNextToken  += 1
+                self._onNextVisible = False
+                self.log('toggleOnNext, wait thread failed, not shown! %s'%(e), xbmc.LOGERROR)
+                return False
+            xbmcgui.Window(10000).setProperty(ONNEXT_RUNNING,'true')
+        return True
+
+
+    def _waitOnNext(self, token, epoch, idle):
+        # Up to 30 s, checked every 0.25 s; onnext_helpers.hide_reason decides. A key press
+        # lowers Kodi's idle seconds; the key itself goes to Kodi as usual.
+        started, reason = time.monotonic(), ''
+        try:
+            while not reason:
+                stopping = self.service._shutdown(onnext_helpers.WAIT_STEP)
+                idleNow  = BUILTIN.getIdle()
+                with self._onNextLock: closed = self._onNextClosed or self._onNextToken != token
+                reason = onnext_helpers.hide_reason(time.monotonic() - started, ONNEXT_TIMER*2, idleNow, idle,
+                                                    self.player._play_epoch, epoch, closed, self._onNextPlaying(), stopping)
+                idle = idleNow
+        except Exception as e:
+            reason = 'failed! %s'%(e)
+            self.log('_waitOnNext, failed! %s'%(e), xbmc.LOGERROR)
+        self._hideOnNext(reason, token)
+
+
+    def _hideOnNext(self, reason='', token=None):
+        with self._onNextLock:
+            if token is not None and token != self._onNextToken: return
+            if not self._onNextHide(): return
+        self.log('toggleOnNext, hidden, %s'%(reason))
+
+
+    def _onNextHide(self):
+        # Called with _onNextLock held. True when the card was up: the token moves (its wait thread
+        # ends quietly) and the property goes 'false' (the controls fade out, 240 ms).
+        if not self._onNextVisible: return False
+        self._onNextToken  += 1
+        self._onNextVisible = False
+        try: xbmcgui.Window(10000).setProperty(ONNEXT_RUNNING,'false')
+        except Exception as e: self.log('_hideOnNext, failed! %s'%(e), xbmc.LOGERROR)
+        return True
+
+
+    def _closeOnNext(self):
+        # The controls go for good (closed first, so no show can start in between).
+        with self._onNextLock:
+            self._onNextClosed = True
+            for control in list(self._onNextControls.values()): self._delControl(control)
+            self._onNextControls = {}
+
+
+class LiveOnNext(OnNextCard):
+    # madteevee (imports fork, imports.84): "Up next" on a live channel: one card, one showing, from start to
+    # clean-up on its caller's worker thread (services.Player._showLiveOnNext). No chime (the user's choice).
+    # The channel logo lies under the show's picture: a missing or broken picture never leaves an empty frame.
+    def _onNextPlaying(self): return bool(xbmc.getCondVisibility('Pvr.IsPlayingTv'))
+
+
+    def run(self, mode, card, epoch):
+        """True when the card showed. `card`: onnext_helpers.live_card's."""
+        nextTime = onnext_helpers.next_time(card['start'], onnext_helpers.time_format(xbmc.getRegion('time')))
+        if not nextTime: return False
+        text = onnext_helpers.card_text(LANGUAGE(32104), LANGUAGE(32116), card['title'], card['channel'], nextTime, card['next'])
+        names, content = onnext_helpers.live_content(mode, text, card['picture'], card['logo'] or LOGO_COLOR)
+        watched = []
+        try:
+            if not self._onNextShow(names, content, lambda *args: watched.append(args), epoch): return False
+            self.log('run, shown, mode = %s'%(mode))
+            self._waitOnNext(*watched[0])
+            self.service._shutdown(onnext_helpers.FADE_WAIT) # the fade-out, before the controls go
+            return True
+        finally:
+            self._hideOnNext('closed') # only when something above failed with the card up
+            # Always, also when Kodi or this service closes: Kodi keeps a script's controls on its own windows
+            # after the script ends (Window.cpp dispose), and the next card would draw them again.
+            self._closeOnNext()
+
+
+class Overlay(OnNextCard):
+    channelBug = None
+    vignette   = None
+    # imports.18: cntrlManager moved to __init__ (instance attr). Class-level
+    # mutable defaults are a Python footgun — if two Overlay instances ever
+    # co-existed (which they used to, during the toggleOverlay race fixed by
+    # services.py:_overlay_lock), they shared the same dict. With the lock
+    # the race is closed at the Player layer, but this is defense in depth:
+    # any future code path that constructs Overlay directly should still get
+    # an instance-local control tracker.
+
+    def __init__(self, *args, **kwargs):
+        # madteevee (imports fork, imports.84): player, service, window and Up next's state come from OnNextCard
+        OnNextCard.__init__(self, kwargs.get('player', None))
+        self.jsonRPC    = self.player.jsonRPC
+        self.runActions = self.player.runActions
+        self.citem      = self.player.playingItem.get('citem',{})
+        self.fitem      = self.player.playingItem.get('fitem',{})
+        self.nitem      = self.player.playingItem.get('nitem',{})
+        self.resources  = Resources(service=self.service)
+        #vignette rules
+        self.enableVignette = False
+        self.defaultView    = self.jsonRPC.getViewMode()
+        self.vinView        = self.defaultView
+        self.vinImage       = ''
+        
+        #channelBug rules
+        self.enableChannelBug = SETTINGS.getSettingBool('Enable_ChannelBug')
+        # madteevee (imports fork, imports.74, upstream 4c58e817): named channelBugDiffuse, the name
+        # the ShowChannelBug rule (rules.py) reads and sets; as forceBugDiffuse the rule's first
+        # read raised AttributeError and its colour choice was never used.
+        self.channelBugDiffuse = SETTINGS.getSettingBool('Force_Diffuse')
+        self.channelBugColor  = '0x%s'%((SETTINGS.getSetting('ChannelBug_Color') or 'FFFFFFFF'))
+        self.channelBugFade   = SETTINGS.getSettingInt('ChannelBug_Transparency')
+        
+        try:    self.channelBugX, self.channelBugY = literal_eval(SETTINGS.getSetting("Channel_Bug_Position_XY")) #user
+        except Exception: self.channelBugX, self.channelBugY = abs(int(self.window_w // 9) - self.window_w) - 128, abs(int(self.window_h // 16) - self.window_h) - 128 #auto        
+
+        
+        
     def open(self):
         if not PROPERTIES.isRunning('Overlay'):
             PROPERTIES.setRunning('Overlay',True)
@@ -360,109 +522,22 @@ class Overlay(object):
         return onnext_helpers.card_text(LANGUAGE(32104), LANGUAGE(32116), nowTitle, chname, nextTime, nextTitle)
 
 
-    def _onNextCreate(self, names):
-        # Created once with blank content; the visible condition keeps them hidden until
-        # ONNEXT_RUNNING is 'true'. Python controls on Window(12005) live in the skin's
-        # window, so textures are absolute paths and positions (1080 grid, like the Move
-        # tool's preview) are moved to the skin's grid. Returns True when it made any.
-        # madteevee (imports fork, imports.83): added hidden; _showOnNext makes them visible. Added as
-        # shown, the first redraw that found the condition false played the 'Hidden' fade: an empty blue
-        # frame for 240 ms at every channel change and at every new show.
-        x, y = onnext_helpers.position(self.player.onNextPosition, self.window_w, self.window_h)
-        try:    fx, fy = onnext_helpers.grid(self.window.getWidth(), self.window.getHeight())
-        except Exception: fx, fy = 1.0, 1.0
-        rect = onnext_helpers.layout(x, y, fx, fy)
-        made = False
-        for name in names:
-            if name in self._onNextControls: continue
-            # the frame's middle is see-through; the art fills it (scale) like the old border hugged it
-            if   name == 'frame': control = xbmcgui.ControlImage(*rect[name], ' ', aspectRatio=onnext_helpers.FRAME_ASPECT)
-            elif name == 'art':   control = xbmcgui.ControlImage(*rect[name], ' ', aspectRatio=onnext_helpers.ART_ASPECT)
-            # madteevee (imports fork, imports.72): the text and its shadow are labels ('' is the label text, the 5th
-            # argument). A label draws each [CR] line one font line apart and cuts only a too-wide line with "...".
-            # The text box wrapped a first line wider than 960 px, and its 70 px then clipped the Next line away
-            # (2026-11-21). Python labels have no shadow setting, so the dim-grey copy 1 px right and down stays.
-            elif name == 'shadow': control = xbmcgui.ControlLabel(*rect[name], '', onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)
-            else:                  control = xbmcgui.ControlLabel(*rect[name], '', onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)
-            self._addControl(control, visible=False)
-            if not self._hasControl(control): continue
-            control.setVisibleCondition(onnext_helpers.condition(ONNEXT_RUNNING))
-            control.setAnimations(onnext_helpers.animations(*rect['frame'][:2]))
-            if name == 'frame':
-                control.setImage(os.path.join(MEDIA_LOC,onnext_helpers.FRAME_IMAGE))
-                control.setColorDiffuse(onnext_helpers.FRAME_COLOR)
-            self._onNextControls[name] = control
-            made = True
-        return made
-
-
     def _showOnNext(self, mode, item, nitem):
         text = self._onNextText(item, nitem)
         if not text: return self.log('toggleOnNext, no time for the next programme, not shown')
-        names = onnext_helpers.NAMES if mode == 2 else onnext_helpers.NAMES[2:] # z-order
-        with self._onNextLock:
-            if self._onNextClosed or self._onNextVisible: return
-            xbmcgui.Window(10000).setProperty(ONNEXT_RUNNING,'false')
-            made = self._onNextCreate(names)
-        # Controls made just now (a mode change, or open() could not): let Kodi draw them hidden
-        # first, else they pop in without the zoom and fade (see _prepareOnNext).
-        if made and self.service._shutdown(onnext_helpers.SETTLE_WAIT): return
-        with self._onNextLock:
-            if self._onNextClosed or self._onNextVisible: return # closed while it waited
-            for name, control in list(self._onNextControls.items()):
-                if name not in names: self._setVisible(control, False) # mode 1 after mode 2 (a settings change)
-                elif name == 'art':   control.setImage((Globals._getThumb(nitem) or FANART_COLOR))
-                elif name in ('shadow','text'): control.setLabel(text) # madteevee (imports fork, imports.72): labels (no setText)
-            for name in names:
-                if name in self._onNextControls: self._setVisible(self._onNextControls[name], True)
-            if not self._onNextControls: return self.log('toggleOnNext, no controls, not shown', xbmc.LOGERROR)
-            token  = self._onNextToken + 1
-            thread = Thread(target=self._waitOnNext, args=(token, self.player._play_epoch, BUILTIN.getIdle()), name='Overlay.waitOnNext', daemon=True)
-            self._onNextToken, self._onNextVisible = token, True
-            try: thread.start() # before the card shows: never a card with no thread to hide it
-            except Exception as e:
-                self._onNextToken  += 1
-                self._onNextVisible = False
-                return self.log('toggleOnNext, wait thread failed, not shown! %s'%(e), xbmc.LOGERROR)
-            xbmcgui.Window(10000).setProperty(ONNEXT_RUNNING,'true')
+        names   = onnext_helpers.NAMES if mode == 2 else onnext_helpers.NAMES[2:] # z-order
+        content = {'shadow':text, 'text':text}
+        if mode == 2: content['art'] = (Globals._getThumb(nitem) or FANART_COLOR)
+        if not self._onNextShow(names, content, self._watchOnNext): return
         self.log('toggleOnNext, shown, mode = %s'%(mode))
         if mode == 2: xbmc.playSFX(BING_WAV)
 
 
-    def _waitOnNext(self, token, epoch, idle):
-        # Up to 30 s, checked every 0.25 s; onnext_helpers.hide_reason decides. A key press
-        # lowers Kodi's idle seconds; the key itself goes to Kodi as usual.
-        started, reason = time.monotonic(), ''
-        try:
-            while not reason:
-                stopping = self.service._shutdown(onnext_helpers.WAIT_STEP)
-                idleNow  = BUILTIN.getIdle()
-                with self._onNextLock: closed = self._onNextClosed or self._onNextToken != token
-                reason = onnext_helpers.hide_reason(time.monotonic() - started, ONNEXT_TIMER*2, idleNow, idle,
-                                                    self.player._play_epoch, epoch, closed, self.player.isPlayingPseudoTV(), stopping)
-                idle = idleNow
-        except Exception as e:
-            reason = 'failed! %s'%(e)
-            self.log('_waitOnNext, failed! %s'%(e), xbmc.LOGERROR)
-        self._hideOnNext(reason, token)
+    def _watchOnNext(self, token, epoch, idle):
+        Thread(target=self._waitOnNext, args=(token, epoch, idle), name='Overlay.waitOnNext', daemon=True).start()
 
 
-    def _hideOnNext(self, reason='', token=None):
-        with self._onNextLock:
-            if token is not None and token != self._onNextToken: return
-            if not self._onNextHide(): return
-        self.log('toggleOnNext, hidden, %s'%(reason))
-
-
-    def _onNextHide(self):
-        # Called with _onNextLock held. True when the card was up: the token moves (its wait thread
-        # ends quietly) and the property goes 'false' (the controls fade out, 240 ms).
-        if not self._onNextVisible: return False
-        self._onNextToken  += 1
-        self._onNextVisible = False
-        try: xbmcgui.Window(10000).setProperty(ONNEXT_RUNNING,'false')
-        except Exception as e: self.log('_hideOnNext, failed! %s'%(e), xbmc.LOGERROR)
-        return True
+    def _onNextPlaying(self): return self.player.isPlayingPseudoTV()
 
 
     def _updateUpNext(self, nowItem: dict={}, nextItem: dict={}):
@@ -505,10 +580,7 @@ class Overlay(object):
 
     def close(self):
         self.log("close")
-        with self._onNextLock: # madteevee (imports fork, imports.64): Up next's controls go with the overlay;
-            self._onNextClosed = True # closed first, so no show can start in between
-            for control in list(self._onNextControls.values()): self._delControl(control)
-            self._onNextControls = {}
+        self._closeOnNext() # madteevee (imports fork, imports.64): Up next's controls go with the overlay
         self.toggleOnNext(False)
         self._delControl(self.vignette)
         self._delControl(self.channelBug)

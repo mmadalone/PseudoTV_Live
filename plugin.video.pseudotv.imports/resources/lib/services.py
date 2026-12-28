@@ -19,7 +19,7 @@
 # -*- coding: utf-8 -*-
 from globals    import *
 from cqueue     import *
-from overlay    import Background, Overlay, Replay
+from overlay    import Background, LiveOnNext, Overlay, Replay
 from rules      import RulesList
 from tasks      import Tasks
 from jsonrpc    import JSONRPC
@@ -163,6 +163,14 @@ class Player(xbmc.Player):
         # carry the playback number (epoch), so nothing acts on another playback's record.
         self._replayEndFacts = None
         self._replayEndTrack = None
+        # madteevee (imports fork, imports.84): Up next on live TV. _liveNextTrack is the tick's state
+        # (onnext_helpers.live_step), written only by _chkLiveOnNext on the monitor thread;
+        # _liveNextShown holds the last shows that got their card (live_card's 'key'), written only by the
+        # _showLiveOnNext worker, which holds _liveNextLock: one live card at a time. Both are only ever
+        # replaced whole.
+        self._liveNextLock   = Lock()
+        self._liveNextTrack  = None
+        self._liveNextShown  = ()
 
 
     def log(self, msg, level=xbmc.LOGDEBUG):
@@ -1644,6 +1652,56 @@ class Player(xbmc.Player):
         DIALOG.notificationDialog(LANGUAGE(30154), show=True)
 
 
+    # madteevee (imports fork, imports.84): Up next on live TV (your own channels: __chkOnNext, in
+    # _onIdle, which runs only while one of them plays). When and what is decided in onnext_helpers
+    # (live_step, live_card, live_content); overlay.LiveOnNext draws it.
+    def _chkLiveOnNext(self):
+        # Monitor._chkIdle's tick, about once a second while no Custom channel plays. Kodi reads only, no
+        # JSON-RPC: the one guide read per card is the worker's. Kodi's own time left is used: the guide's
+        # end by the clock, allowing for a pause, not for skipping (measured on three live channels on
+        # 2026-12-28: within 1 s of the guide). Never raises: a failure parks this
+        # playback ('failed'), so it is logged once per playback, never every second.
+        epoch = self._play_epoch
+        try:
+            if self._liveNextTrack and self._liveNextTrack.get('failed') and self._liveNextTrack['epoch'] == epoch: return
+            if not self.enableOverlay or self.OnNextMode not in onnext_helpers.CARD_MODES: return
+            if not xbmc.getCondVisibility('Pvr.IsPlayingTv') or xbmc.getCondVisibility('Pvr.IsPlayingEpgTag'): return
+            left   = onnext_helpers.seconds(xbmc.getInfoLabel('PVR.EpgEventRemainingTime(secs)'))
+            length = onnext_helpers.seconds(xbmc.getInfoLabel('PVR.EpgEventDuration(secs)'))
+            if self._play_epoch != epoch: return # a newer playback started during the reads
+            track, due = onnext_helpers.live_step(self._liveNextTrack, epoch, time.monotonic(), left, length)
+            self._liveNextTrack = track
+            # Full-screen video with no menu, channel info or RESTART pop-up, and no button just pressed;
+            # until then the card waits its turn.
+            if not due or BUILTIN.getIdle() < onnext_helpers.LIVE_QUIET_S: return
+            if not xbmc.getCondVisibility(restart_helpers.WINDOW_READY): return
+            self._liveNextTrack = dict(track, done=True)
+            self._showLiveOnNext(epoch, time.time() + left + onnext_helpers.LIVE_SLACK_S)
+        except Exception as e:
+            self._liveNextTrack = {'epoch': epoch, 'since': 0, 'done': True, 'failed': True}
+            self.log('_chkLiveOnNext, failed: %s'%(e), xbmc.LOGERROR)
+
+
+    @threadit
+    def _showLiveOnNext(self, epoch, latest):
+        # One card, from the guide read to its clean-up (about 31 s). `latest`: when the show the tick
+        # measured is over at the latest. One of your own channels is never shown here: right after a zap
+        # the service may not know yet that one plays. Never raises.
+        if not self._liveNextLock.acquire(False): return # a live card is still up
+        try:
+            item = self.jsonRPC.getPlayerItemRef()
+            if item.get('type') != 'channel': return
+            details = self.jsonRPC.getPVRChannelInfo(item.get('id'), ('broadcastnow','broadcastnext','icon'))
+            plot    = (details.get('broadcastnow') or {}).get('plot') or ''
+            if restart_helpers.custom_chid(Globals._decodePlot(plot)): return
+            card    = onnext_helpers.live_card(details, restart_helpers.epg_utc_to_epoch, latest)
+            if card is None or card['key'] in self._liveNextShown or self._play_epoch != epoch: return
+            if LiveOnNext(self).run(self.OnNextMode, card, epoch):
+                self._liveNextShown = (self._liveNextShown + (card['key'],))[-onnext_helpers.LIVE_REMEMBER:]
+        except Exception as e: self.log('_showLiveOnNext, failed: %s'%(e), xbmc.LOGERROR)
+        finally: self._liveNextLock.release()
+
+
     # madteevee (imports fork, imports.70): LiveTV replays frozen at their end move on. A replay
     # opened while its show is on air (the RESTART pop-up, the guide's 'Play programme', Kodi's own
     # next show) is a live stream on Movistar+; inputstream.adaptive never ends its last
@@ -1965,6 +2023,8 @@ class Monitor(xbmc.Monitor):
                         self.player._chkTransition()
                         # madteevee (imports fork, imports.70): a LiveTV replay frozen at its end moves on.
                         self.player._chkReplayEnd()
+                        # madteevee (imports fork, imports.84): Up next, shortly before a live show ends.
+                        self.player._chkLiveOnNext()
                         if self.service._shutdown(0.5): break
                 except Exception as e:
                     # madteevee (imports fork, imports.71): one failed tick no longer ends this thread

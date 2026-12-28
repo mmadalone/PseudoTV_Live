@@ -361,7 +361,7 @@ def test_kodis_log_levels():
 # === 2. the real Service._shutdown and Service._aborted (S7-S13) ==================================
 
 # Every wait a _shutdown call site passes (G3 keeps this list equal to the library's).
-CALL_SITE_WAITS = [0.016, 0.05, 0.15, 0.25, 0.5, 1.0, 15]
+CALL_SITE_WAITS = [0.016, 0.05, 0.15, 0.25, 0.3, 0.5, 1.0, 15]    # imports.84 (a deliberate edit): 0.3, the live card's fade-out
 NOT_POSITIVE    = [0, 0.0, -0.0, -1, -0.001, False, NAN, -INF]
 
 

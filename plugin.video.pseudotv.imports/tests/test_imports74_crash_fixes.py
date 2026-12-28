@@ -270,10 +270,11 @@ def test_without_the_length_check_every_file_is_kept(walk):
 # === fix 12: the channel-logo rule ================================================================================
 
 def overlay_attributes():
-    """Every attribute Overlay.__init__ gives itself (self.X = ..., also in tuple targets)."""
-    node = kodi_faithful.method_node('overlay.py', 'Overlay', '__init__')
+    """Every attribute Overlay.__init__ gives itself (self.X = ..., also in tuple targets). imports.84 (a deliberate
+    edit): and what its base's __init__ (OnNextCard, run first) gives it."""
+    nodes = [kodi_faithful.method_node('overlay.py', cls, '__init__') for cls in ('OnNextCard', 'Overlay')]
     names = set()
-    for assign in [n for n in ast.walk(node) if isinstance(n, ast.Assign)]:
+    for assign in [n for node in nodes for n in ast.walk(node) if isinstance(n, ast.Assign)]:
         for target in assign.targets:
             for t in ([target] + list(getattr(target, 'elts', []))):
                 if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == 'self':

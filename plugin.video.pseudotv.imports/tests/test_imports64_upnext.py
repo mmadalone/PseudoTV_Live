@@ -359,9 +359,12 @@ class Rig(object):
             getRemainingTime=lambda: 600.4)
         ns = self.namespace()
         tree = O_TREE if source is None else ast.parse(source, feature_version=(3, 8))
-        cls = _class(tree, 'Overlay')
+        # imports.84 (a deliberate edit): the card's code moved out of Overlay into its base class, OnNextCard (a
+        # `source` from before has only Overlay)
+        names = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
+        cls = [_class(tree, name) for name in ('OnNextCard', 'LiveOnNext', 'Overlay') if name in names]
         prop = [n for n in tree.body if isinstance(n, ast.Assign) and [ast.unparse(t) for t in n.targets] == ['ONNEXT_RUNNING']]
-        exec(compile(ast.Module(body=prop + [cls], type_ignores=[]), 'overlay.py', 'exec'), ns)
+        exec(compile(ast.Module(body=prop + cls, type_ignores=[]), 'overlay.py', 'exec'), ns)
         self.ns = ns
         self.overlay = ns['Overlay'](player=self.player)
 
@@ -1033,10 +1036,11 @@ def test_on_next_window_is_gone():
 
 
 def test_up_next_path_has_no_dialog():
-    overlay = ast.unparse(_class(O_TREE, 'Overlay'))                 # code only, comments dropped
+    # imports.84 (a deliberate edit): the card's code is in OnNextCard, Overlay's base, and in LiveOnNext
+    overlay = '\n'.join(ast.unparse(_class(O_TREE, c)) for c in ('OnNextCard', 'LiveOnNext', 'Overlay'))   # code only, comments dropped
     for word in ('doModal', 'WindowXMLDialog', 'WindowXML', '.show()', '_overlay_lock'):
         assert word not in overlay, word
-    assert 'class Overlay(object):' in overlay and 'Thread(target=self._waitOnNext' in overlay
+    assert 'class Overlay(OnNextCard):' in overlay and 'Thread(target=self._waitOnNext' in overlay
     chk = ast.get_source_segment(SERVICES, _method(S_TREE, 'Player', '_onIdle'))
     assert 'onnext_helpers.window(' in chk and 'onnext_helpers.in_window(' in chk and 'overlay.rearmOnNext()' in chk
     assert 'roundupDIV' not in chk and 'ONNEXT_TIMER*3' not in chk
@@ -1078,7 +1082,7 @@ def test_helpers_are_standard_library_python38_and_inert():
 
 
 def test_on_next_state_is_per_instance():
-    class_level = {t.id for n in _class(O_TREE, 'Overlay').body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    class_level = {t.id for c in ('OnNextCard', 'LiveOnNext', 'Overlay') for n in _class(O_TREE, c).body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
     assert not class_level & {'onnext', '_onNextLock', '_onNextControls', '_onNextShown', '_onNextVisible', '_onNextToken', '_onNextClosed'}
 
 

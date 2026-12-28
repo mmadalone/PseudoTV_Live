@@ -56,13 +56,14 @@ LINE1_CUT = "You're Watching: Teenage Mutant Ninja Turtles on Saturday Morning .
 NEXT_LINE = 'Next @ 10:55: The Spectacular Spider-Man - Persona (1x10)'
 
 # Quoted from 39956387 (imports.71, the code on the box on 2026-11-21): overlay.py:366-367 and :396, and
-# background.xml:120-132. NEW_* are the lines imports.72 put there.
-OLD_SHADOW = "xbmcgui.ControlTextBox(*rect[name], onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)"
-OLD_TEXT = "xbmcgui.ControlTextBox(*rect[name], onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)"
-OLD_SET = "control.setText(text)"
-NEW_SHADOW = "xbmcgui.ControlLabel(*rect[name], '', onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)"
-NEW_TEXT = "xbmcgui.ControlLabel(*rect[name], '', onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)"
-NEW_SET = "control.setLabel(text)"
+# background.xml:120-132. NEW_* are the lines imports.72 put there. imports.84 (a deliberate edit): the card's code
+# moved to OnNextCard and gets its place and its text by name: `*place` and `content[name]` for `*rect[name]` and `text`.
+OLD_SHADOW = "xbmcgui.ControlTextBox(*place, onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)"
+OLD_TEXT = "xbmcgui.ControlTextBox(*place, onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)"
+OLD_SET = "control.setText(content[name])"
+NEW_SHADOW = "xbmcgui.ControlLabel(*place, '', onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)"
+NEW_TEXT = "xbmcgui.ControlLabel(*place, '', onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)"
+NEW_SET = "control.setLabel(content[name])"
 OLD_40003 = """<control type="textbox" id="40003">
                     <height>70</height>
                     <width>960/</width>
@@ -733,12 +734,12 @@ def test_background_xml_40003_is_a_label():
 
 def test_no_text_box_left_in_either_card():
     """Overlay and Background make and fill labels only (the code, comments left out)."""
-    for cls in ('Overlay', 'Background'):
+    for cls in ('OnNextCard', 'LiveOnNext', 'Overlay', 'Background'):
         code = ast.unparse(up._class(up.O_TREE, cls))
         assert 'ControlTextBox' not in code and '.setText(' not in code, cls
-    overlay = ast.unparse(up._method(up.O_TREE, 'Overlay', '_onNextCreate'))
-    assert overlay.count('xbmcgui.ControlLabel(*rect[name], ') == 2
-    assert ast.unparse(up._method(up.O_TREE, 'Overlay', '_showOnNext')).count('control.setLabel(text)') == 1
+    overlay = ast.unparse(up._method(up.O_TREE, 'OnNextCard', '_onNextCreate'))
+    assert overlay.count('xbmcgui.ControlLabel(*place, ') == 2
+    assert ast.unparse(up._method(up.O_TREE, 'OnNextCard', '_onNextShow')).count('control.setLabel(content[name])') == 1
     assert ast.unparse(up._method(up.O_TREE, 'Background', 'onInit')).count('self.getControl(40003).setLabel(') == 1
     for line in (NEW_SHADOW, NEW_TEXT, NEW_SET):
         assert up.OVERLAY.count(line) == 1, line

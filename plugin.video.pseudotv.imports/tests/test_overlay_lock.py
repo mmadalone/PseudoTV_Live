@@ -77,10 +77,13 @@ def test_overlay_cntrlManager_not_at_class_scope():
     any future direct Overlay() construction outside toggleOverlay should
     get a per-instance tracker."""
     src = _read('overlay.py')
-    class_start = src.find('class Overlay(object):')
-    assert class_start != -1, "Overlay class not found"
-    init_start = src.find('def __init__', class_start)
-    class_body = src[class_start:init_start]
+    # imports.84 (a deliberate edit): the tracker is set in OnNextCard, the card's code moved out of Overlay; neither
+    # class body may have it
+    class_body = ''
+    for name in ('class OnNextCard(object):', 'class Overlay(OnNextCard):'):
+        class_start = src.find(name)
+        assert class_start != -1, "%s not found" % name
+        class_body += src[class_start:src.find('def __init__', class_start)]
 
     assert re.search(r'^\s+cntrlManager\s*=\s*\{\}', class_body, re.MULTILINE) is None, (
         "class-level `cntrlManager = {}` reintroduced on Overlay — "
@@ -91,8 +94,11 @@ def test_overlay_cntrlManager_not_at_class_scope():
 def test_overlay_init_assigns_cntrlManager():
     """The instance-level tracker must be set in __init__."""
     src = _read('overlay.py')
-    class_start = src.find('class Overlay(object):')
-    assert class_start != -1, "Overlay class not found"
+    # imports.84 (a deliberate edit): in OnNextCard.__init__, which Overlay.__init__ runs first
+    overlay_start = src.find('class Overlay(OnNextCard):')
+    assert overlay_start != -1 and 'OnNextCard.__init__(self, ' in src[overlay_start:], "Overlay doesn't run its base's __init__"
+    class_start = src.find('class OnNextCard(object):')
+    assert class_start != -1, "OnNextCard class not found"
     init_start = src.find('def __init__', class_start)
     # Next method def marks end of __init__
     next_def = src.find('\n    def ', init_start + 5)

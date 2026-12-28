@@ -849,7 +849,7 @@ class IdleRig(object):
                                      Monitor=types.SimpleNamespace(__init__=lambda monitor: None), **KODI_LOG)
         lg = dict(xbmc=xbmc, REAL_SETTINGS=env.real, ADDON_ID=ADDON_ID, ADDON_VERSION=VERSION, traceback=traceback)
         player = types.SimpleNamespace(**{name: functools.partial(self._call, name) for name in
-                                          ('_onIdle', '_chkLiveSubtitles', '_chkTransition', '_chkReplayEnd')})
+                                          ('_onIdle', '_chkLiveSubtitles', '_chkTransition', '_chkReplayEnd', '_chkLiveOnNext')})   # imports.84 (a deliberate edit): the live Up next tick
         player.isPlayingPseudoTV = lambda: rig._call('isPlayingPseudoTV') or rig.pseudotv
         self.count = count
 

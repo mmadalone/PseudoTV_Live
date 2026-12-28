@@ -32,9 +32,13 @@
 # imports, no add-on imports, no I/O, no clock reads (callers pass the facts),
 # Python 3.8 syntax and APIs.
 #
-# Used by services.Player.__chkOnNext (when to show), overlay.Overlay (what and
-# where to draw, when to hide) and overlay.Background (the end-of-show screen
-# shares the time and the text).
+# Used by services.Player.__chkOnNext (when to show), overlay.OnNextCard and its
+# two users Overlay and LiveOnNext (what and where to draw, when to hide) and
+# overlay.Background (the end-of-show screen shares the time and the text).
+#
+# madteevee (imports fork, imports.84): and on live TV. services.Player._chkLiveOnNext
+# asks live_step about once a second; live_card and live_content say what is in
+# the card.
 import ast
 import datetime
 import math
@@ -48,6 +52,23 @@ FRAME_IMAGE         = 'onnext_frame.png' # in the add-on's media folder: 240x135
 FRAME_ASPECT        = 0         # ControlImage aspectRatio: stretch (the frame image is drawn at its own size)
 ART_ASPECT          = 1         # ControlImage aspectRatio: scale (fills the inside, cropping the edges)
 NAMES               = ('frame', 'art', 'shadow', 'text') # the controls, bottom to top
+# madteevee (imports fork, imports.84): live TV. The user's choices of 2026-12-28: 5 minutes before the
+# guide's end (a quarter of the show when it is shorter than 20 minutes), the channel logo when a show
+# has no picture, no chime.
+CARD_MODES          = (1, 2)    # the OnNext_Mode values that draw the card (text; artwork)
+LIVE_LEAD_S         = 300       # the card comes this long before the show's end ...
+LIVE_LEAD_PARTS     = 4         # ... or at the last quarter of the show, whichever is later
+LIVE_MIN_LEFT_S     = 30        # not in a show's last seconds: the card stays 30 s
+LIVE_SETTLE_S       = 10        # a playback must have lasted this long (a zap, Kodi's own channel info)
+LIVE_SLACK_S        = 5         # the guide read may be this much later than the tick that asked for it
+LIVE_REMEMBER       = 20        # shows whose card was shown, so zapping back and forth doesn't repeat it
+LIVE_QUIET_S        = 6         # and no button pressed for this long (your own channels: Monitor._chkIdle's isIdle)
+FADE_WAIT           = 0.3       # the 'Hidden' fade (240 ms) before the controls are removed
+LIVE_NAMES          = ('frame', 'back', 'logo', 'art', 'shadow', 'text') # bottom to top: the art covers the logo
+LOGO_ASPECT         = 2         # ControlImage aspectRatio: keep (the whole logo)
+BACK_IMAGE          = 'colors/black.png'
+BACK_COLOR          = '0xB3FFFFFF' # 70% of it
+PLACES              = {'back': 'art', 'logo': 'art'} # imports.84: live TV's extra controls lie where the art lies
 SETTLE_WAIT         = 0.15      # seconds for Kodi to draw a few frames of newly made controls before they show
 BASE_W, BASE_H      = 1920, 1080 # the grid positions are given in (the Move tool's and the old window's)
 TEXT_W, TEXT_H      = 960, 70   # the text labels: onnext.xml's text box size (imports.72: labels, which cut a too-wide line instead of wrapping it)
@@ -210,3 +231,61 @@ def hide_reason(elapsed, show_seconds, idle_now, idle_last, epoch_now, epoch_sho
     if idle_now < idle_last:     return 'button'
     if elapsed >= show_seconds:  return 'time up'
     return ''
+
+
+# ---------------------------------------------------------------- live TV (imports.84: services.Player._chkLiveOnNext)
+
+def seconds(label):
+    """A Kodi '(secs)' time label as whole seconds; None when it is empty or no number."""
+    try: return int(str(label).strip())
+    except ValueError: return None
+
+
+def live_lead(length):
+    """How long before a live show's end the card comes: 5 minutes, or a quarter of a short show."""
+    return min(LIVE_LEAD_S, length // LIVE_LEAD_PARTS)
+
+
+def live_step(track, epoch, now, left, length):
+    """One tick (about a second) while a live channel plays: (track, due).
+
+    `track`: the previous tick's ({'epoch', 'since', 'done'}) or None; `epoch`: the
+    playback's number; `now`: a monotonic clock; `left`, `length`: the show's
+    seconds left and its length by Kodi's guide (PVR.EpgEventRemainingTime and
+    PVR.EpgEventDuration, which allow for a pause, not for skipping; None or 0
+    without a guide or before the picture is there). Due: inside the stretch before the
+    end, once ('done', set by the caller) until the time left is above it again: the
+    next show, or a guide that moved the end."""
+    if track is None or track['epoch'] != epoch: return {'epoch': epoch, 'since': now, 'done': False}, False
+    if left is None or not length or length < 0: return track, False
+    if left > live_lead(length): return (dict(track, done=False) if track['done'] else track), False
+    return track, not track['done'] and left >= LIVE_MIN_LEFT_S and now - track['since'] >= LIVE_SETTLE_S
+
+
+def live_card(details, to_epoch, latest):
+    """What the card says, from PVR.GetChannelDetails (broadcastnow, broadcastnext, icon), or None without a
+    next show that has a title and a start, or when the show on now ends after `latest` (now plus the time
+    left the tick measured): the guide has just moved on to the next show. `to_epoch` reads the guide's
+    times. 'key' names the show on now with its end: one card each."""
+    if not isinstance(details, dict): return None
+    now, coming = details.get('broadcastnow'), details.get('broadcastnext')
+    if not isinstance(now, dict) or not isinstance(coming, dict): return None
+    title, start, end = _text(coming.get('title')), to_epoch(coming.get('starttime')), to_epoch(now.get('endtime'))
+    if not title or start is None or end is None or end > latest: return None
+    channel = _text(details.get('label') or details.get('channel'))
+    return {'key': (details.get('channelid'), now.get('broadcastid'), now.get('endtime')), 'channel': channel,
+            'title': _text(now.get('title')) or channel, 'next': title, 'start': start,
+            'picture': _text(coming.get('thumbnail')), 'logo': _text(details.get('icon'))}
+
+
+def _text(value):
+    return value.strip() if isinstance(value, str) else ''
+
+
+def live_content(mode, text, picture, logo):
+    """(names, content) for overlay.OnNextCard._onNextShow: the text alone (mode 1), else the logo on its dark
+    backing with the show's picture over it, when it has one."""
+    if mode == 1: return NAMES[2:], {'shadow': text, 'text': text}
+    content = {'logo': logo, 'shadow': text, 'text': text}
+    if picture: content['art'] = picture
+    return tuple(name for name in LIVE_NAMES if name in content or name in ('frame', 'back')), content

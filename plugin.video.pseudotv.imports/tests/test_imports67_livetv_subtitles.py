@@ -1434,7 +1434,8 @@ def _run_chkidle(pseudotv, ticks):
     player = types.SimpleNamespace(isPlayingPseudoTV=lambda: pseudotv, _onIdle=lambda: calls.append('onIdle'),
                                    _chkLiveSubtitles=lambda: calls.append('chkLiveSubtitles'),
                                    _chkTransition=lambda: calls.append('chkTransition'),
-                                   _chkReplayEnd=lambda: calls.append('chkReplayEnd'))
+                                   _chkReplayEnd=lambda: calls.append('chkReplayEnd'),
+                                   _chkLiveOnNext=lambda: calls.append('chkLiveOnNext'))   # imports.84 (a deliberate edit)
     monitor = types.SimpleNamespace(isRunning=False, idleTime=0, isIdle=False, abortRequested=lambda: False,
                                     service=types.SimpleNamespace(_shutdown=_answered_shutdown(answers)),
                                     player=player, log=lambda msg, level=None: None)
@@ -1446,7 +1447,7 @@ def _run_chkidle(pseudotv, ticks):
 
 def test_chkidle_reads_live_subtitles_on_every_not_custom_tick():
     # imports.70: then the replay-end watcher (test_imports70_replay_end.py)
-    assert _run_chkidle(False, 3) == ['chkLiveSubtitles', 'chkTransition', 'chkReplayEnd'] * 3
+    assert _run_chkidle(False, 3) == ['chkLiveSubtitles', 'chkTransition', 'chkReplayEnd', 'chkLiveOnNext'] * 3
 
 
 def test_chkidle_never_reads_live_subtitles_while_a_custom_channel_plays():

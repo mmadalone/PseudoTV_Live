@@ -514,6 +514,8 @@ class PlayerBase(object):
     def _chkTransition(self):
         self.rig.note('_chkTransition')
 
+    def _chkLiveOnNext(self): pass                                   # imports.84 (a deliberate edit): the tick after this one
+
     def stop(self):
         self.rig.stops.append(self.rig.t)
         self.rig.note('stop')
@@ -2813,7 +2815,9 @@ def test_services_imports_replayend_helpers():
 
 def test_state_is_per_instance_and_set_last_in_init():
     body = [ast.unparse(s) for s in _method('Player', '__init__').body]
-    assert body[-2:] == ['self._replayEndFacts = None', 'self._replayEndTrack = None']
+    # imports.84 (a deliberate edit): live TV's Up next adds its lock and its two states after them
+    assert body[-5:] == ['self._replayEndFacts = None', 'self._replayEndTrack = None', 'self._liveNextLock = Lock()',
+                         'self._liveNextTrack = None', 'self._liveNextShown = ()']
     class_level = {t.id for n in _class('Player').body if isinstance(n, ast.Assign) for t in n.targets
                    if isinstance(t, ast.Name)}
     assert not class_level & {'_replayEndFacts', '_replayEndTrack'}
