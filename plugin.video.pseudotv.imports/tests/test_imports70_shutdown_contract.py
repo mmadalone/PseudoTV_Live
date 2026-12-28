@@ -1083,6 +1083,8 @@ REVIEWED_STAND_INS = {
     ('tests/test_imports64_upnext.py', 'def', 'Rig', S): STRICT,
     ('tests/test_imports64_upnext.py', 'keyword', 'Rig.__init__', S): STRICT + ' (binds Rig._shutdown)',
     ('tests/test_imports64_upnext.py', 'text', 'Rig._shutdown', S): LABEL,
+    # imports.83 (a deliberate edit): it writes the wait down, then runs up.Rig's _shutdown (positive_wait)
+    ('tests/test_imports83_empty_square.py', 'def', 'ListRig', S): STRICT + ' (through Rig._shutdown)',
     ('tests/test_imports65_channel_rules.py', 'text', 'test_writers_hold_only_the_lock_for_in_process_work', W): LABEL,
     ('tests/test_imports67_livetv_subtitles.py', 'def', 'Wait', W): STRICT,
     ('tests/test_imports67_livetv_subtitles.py', 'text', 'Wait.waitForAbort', W): LABEL,

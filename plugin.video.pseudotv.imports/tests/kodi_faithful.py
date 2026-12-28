@@ -78,6 +78,15 @@ repo-root xbmcvfs stub opens files as Python text and counts characters, so no t
   - install_files: xbmcvfs.File builds FaithfulFile objects for reading, for one test.
 Anything they don't model raises NotImplementedError.
 
+imports.83: when Kodi 21.3 draws a control. Up next's four controls were added to the video window first and hidden
+afterwards; a new control counts as shown, so the first redraw that saw it should be hidden played its 240 ms
+fade-out: an empty blue frame at every channel change (measured on the box 2026-12-28 14:12:29: the frame visible
+for 250 ms while Up next was off). A fake that only stores setVisible's last value can't show that:
+  - KodiVisibility: one control's visible state and its animations, a redraw at a time (GUIControl.cpp,
+    VisibleEffect.cpp): what is drawn, how opaque, and whether it is zooming.
+Other animations, effects and conditions raise NotImplementedError. Leaving the window and coming back is not
+modelled and does not raise: Kodi then resets the animations and reads the condition again (OnInitWindow).
+
 Nothing here imports Kodi or a Kodi stub; the only files read are the add-on's own sources, the font
 fixture, and (imports.75) the files a test opens through FaithfulFile.
 """
@@ -1462,3 +1471,94 @@ def _xml_stand_in(element, fonts):
         if time_ms and (autoscroll.text or '').strip().lower() != 'false':
             raise NotImplementedError('a text box that scrolls by itself: not modelled')
     return KodiTextBox(size[0], size[1], _font(fonts, name))
+
+
+# ================================================================ imports.83: when a control is drawn
+
+class _KodiAnimation(object):
+    """CAnimation (guilib/VisibleEffect.cpp) made from one (event, attributes) pair of Control.setAnimations: one
+    effect each (Control.cpp:803-813, the old <animation effect="..."> layout, VisibleEffect.cpp:695-700)."""
+    TYPES = {'visible': 1, 'hidden': -1}                   # ANIM_TYPE_VISIBLE / _HIDDEN: each other's reverse
+
+    def __init__(self, event, attributes):
+        attr = dict(part.split('=', 1) for part in attributes.split(' ') if part.count('=') == 1)
+        if event.lower() not in self.TYPES or 'condition' in attr: raise NotImplementedError('animation %r: not modelled' % (event,))
+        self.type, self.effect = self.TYPES[event.lower()], attr.get('effect')
+        if self.effect not in ('fade', 'zoom'): raise NotImplementedError('effect %r: not modelled' % (self.effect,))
+        self.reversible = attr.get('reversible', '').lower() != 'false'          # :660-662
+        self.delay, self.length = int(attr.get('delay', 0)), int(attr.get('time', 0))   # :711-719 (one effect: length = its time)
+        out = self.type < 0                                                      # CFadeEffect's defaults, :146-155
+        self.start = min(100.0, max(0.0, float(attr.get('start', 100 if out else 0)))) if self.effect == 'fade' else None
+        self.end   = min(100.0, max(0.0, float(attr.get('end',   0 if out else 100)))) if self.effect == 'fade' else None
+        self.reset()
+
+    def reset(self):                                                             # ResetAnimation, :536-541
+        self.queued = self.process = self.state = None
+        self.began, self.amount = 0, 0
+
+    def step(self, now):                                                         # Animate, :463-514
+        if self.queued: self.began, self.process = now, self.queued
+        self.queued = None
+        if self.process != 'normal': return
+        if now - self.began < self.delay: self.amount, self.state = 0, 'delayed'
+        elif now - self.began < self.length + self.delay: self.amount, self.state = now - self.began - self.delay, 'running'
+        else: self.amount, self.state = self.length, 'applied'
+
+
+class KodiVisibility(object):
+    """What Kodi draws of one control, a redraw at a time: CGUIControl's m_visible, m_visibleFromSkinCondition and
+    m_forceHidden with the 'Visible' and 'Hidden' animations (guilib/GUIControl.cpp, Kodi 21.3).
+
+    `shown`: the state given to Control.setVisible before the control was added (Control::Create passes it on:
+    interfaces/legacy/Control.cpp:379, 1022; documented for setVisible since Kodi 19: Control.h:248-250). Python's
+    setVisible only sets m_forceHidden (Control.cpp:741-753, GUIControl.cpp:540-575)."""
+
+    def __init__(self, shown=True):
+        self.visible, self.from_skin, self.force_hidden = 'visible', True, not shown      # the constructor, :66-68
+        self.condition, self.animations = None, []
+
+    def set_visible(self, state):                                                # SetVisible(bVisible, false), :556-570
+        self.force_hidden = not state
+        if self.force_hidden and self._animating(1): self._first(1).reset()
+
+    def set_condition(self, condition): self.condition = condition               # not read until the next redraw, :680-689
+
+    def set_animations(self, pairs): self.animations = [_KodiAnimation(*pair) for pair in pairs]
+
+    def is_visible(self): return not self.force_hidden and self.visible == 'visible'      # :415-420
+
+    def _first(self, kind): return next((a for a in self.animations if a.type == kind), None)   # GetAnimation, :771-783
+
+    def _animating(self, kind):                                                  # IsAnimating, :880-899
+        return any(a.type == kind and 'normal' in (a.queued, a.process) for a in self.animations)
+
+    def _states(self, kind, process, state):                                     # UpdateStates, :791-819
+        if process != 'normal': return
+        if kind == 1: self.visible = 'delayed' if state == 'delayed' else ('visible' if self.from_skin else 'hidden')
+        else:         self.visible = 'hidden' if state == 'applied' else 'visible'   # "visible until we are finished"
+
+    def _queue(self, kind):                                                      # CheckAnimation + QueueAnimation, :718-769
+        if not self.is_visible() and kind == -1 and not self._animating(1): return self._states(kind, 'normal', 'applied')
+        reverse, forward = self._first(-kind), self._first(kind)
+        if reverse and reverse.reversible and reverse.state in ('running', 'delayed'):
+            raise NotImplementedError('a reversible animation turned round: not modelled')
+        if reverse: reverse.reset()
+        if forward: forward.queued = 'normal'
+        else: self._states(kind, 'normal', 'applied')
+
+    def redraw(self, now):
+        """One frame at `now` ms: None when nothing of the control is drawn, else {'alpha', 'zooming'}."""
+        if self.condition is not None:                                           # UpdateVisibility, :607-623
+            was, self.from_skin = self.from_skin, bool(self.condition())
+            if self.from_skin != was: self._queue(1 if self.from_skin else -1)
+        alpha, zooming = 1.0, False
+        for a in self.animations:                                                # Animate, :851-878
+            a.step(now)
+            self._states(a.type, a.process, a.state)
+            if a.process and a.effect == 'fade':
+                a.shade = ((a.end - a.start) * (float(a.amount) / a.length if a.length else 1.0) + a.start) * 0.01
+            if a.state and a.effect == 'fade': alpha *= a.shade                  # RenderAnimation, :585-603
+            if a.state == 'running' and a.effect == 'zoom': zooming = True
+            if a.state == 'applied': a.process = a.queued = None
+        if not self.is_visible() or alpha <= 0.01: return None                   # DoProcess's culling and DoRender, :132-143, 172
+        return {'alpha': alpha, 'zooming': zooming}

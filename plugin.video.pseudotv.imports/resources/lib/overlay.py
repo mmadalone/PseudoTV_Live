@@ -246,12 +246,16 @@ class Overlay(object):
             return False
 
 
-    def _addControl(self, control):
+    def _addControl(self, control, visible: bool=True):
+        # madteevee (imports fork, imports.83): visible=False hides the control before it is added (Kodi keeps
+        # that state since version 19). Added as shown and hidden afterwards by its visible condition, it
+        # plays its fade-out first: Kodi counts a new control as shown.
         if not self._hasControl(control):
             try: 
                 self.log('_addControl, %s'%(control))
+                if not visible: control.setVisible(False)
                 self.window.addControl(control)
-                self.cntrlManager[control] = self._setVisible(control,True)
+                self.cntrlManager[control] = self._setVisible(control,True) if visible else False
             except Exception as e: 
                 self.log('_addControl failed! control = %s %s'%(control, e), xbmc.LOGERROR)
                 self._delControl(control)
@@ -299,7 +303,8 @@ class Overlay(object):
         # madteevee (imports fork, imports.64): Up next's controls are made now, hidden (on top of the
         # logo), so Kodi has drawn them hidden long before the first show: it plays the 'Visible'
         # zoom and fade only on a hidden->shown change of the condition it has seen (GUIControl.cpp
-        # UpdateVisibility), and a new control starts out as 'shown'.
+        # UpdateVisibility), and a new control starts out as 'shown' (imports.83: so _onNextCreate adds
+        # them hidden).
         if self.player.OnNextMode not in (1,2): return
         try:
             with self._onNextLock:
@@ -360,6 +365,9 @@ class Overlay(object):
         # ONNEXT_RUNNING is 'true'. Python controls on Window(12005) live in the skin's
         # window, so textures are absolute paths and positions (1080 grid, like the Move
         # tool's preview) are moved to the skin's grid. Returns True when it made any.
+        # madteevee (imports fork, imports.83): added hidden; _showOnNext makes them visible. Added as
+        # shown, the first redraw that found the condition false played the 'Hidden' fade: an empty blue
+        # frame for 240 ms at every channel change and at every new show.
         x, y = onnext_helpers.position(self.player.onNextPosition, self.window_w, self.window_h)
         try:    fx, fy = onnext_helpers.grid(self.window.getWidth(), self.window.getHeight())
         except Exception: fx, fy = 1.0, 1.0
@@ -376,7 +384,7 @@ class Overlay(object):
             # (2026-11-21). Python labels have no shadow setting, so the dim-grey copy 1 px right and down stays.
             elif name == 'shadow': control = xbmcgui.ControlLabel(*rect[name], '', onnext_helpers.TEXT_FONT, onnext_helpers.SHADOW_COLOR)
             else:                  control = xbmcgui.ControlLabel(*rect[name], '', onnext_helpers.TEXT_FONT, onnext_helpers.TEXT_COLOR)
-            self._addControl(control)
+            self._addControl(control, visible=False)
             if not self._hasControl(control): continue
             control.setVisibleCondition(onnext_helpers.condition(ONNEXT_RUNNING))
             control.setAnimations(onnext_helpers.animations(*rect['frame'][:2]))
