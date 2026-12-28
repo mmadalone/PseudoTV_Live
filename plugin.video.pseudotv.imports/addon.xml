@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.83" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
+<addon id="plugin.video.pseudotv.imports" version="0.8.0+imports.84" name="PseudoTV Live (imports)" provider-name="Lunatixz, mmadalone">
     <requires>
         <import addon="xbmc.python" version="3.0.1"/>
         <import addon="script.module.six" version="1.0.0"/>
@@ -73,7 +73,9 @@
         <source>https://github.com/PseudoTV/PseudoTV_Live</source>
         <forum>https://forum.kodi.tv/showthread.php?tid=355549</forum>
         <disclaimer lang="en_GB">BETA PROJECT; SUBJECT TO BUGS</disclaimer>
-        <news>v0.8.0+imports.83
+        <news>v0.8.0+imports.84
+- New: the "Up next" card now also shows on live TV, about 5 minutes before a show ends, without a sound.
+v0.8.0+imports.83
 - Fixed: an empty "Up next" square no longer flashes when you switch to one of your own channels.
 v0.8.0+imports.82
 - Fixed: a channel renamed while it plays now goes on with its next show by itself.

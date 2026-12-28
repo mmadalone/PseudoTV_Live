@@ -52,6 +52,8 @@ PARTS = ('- Why:', '- The fix (lines as at ', '- Behaviour change', '- Left out'
 CODE = (('add', 'overlay.py', '    def _addControl(self, control, visible: bool=True):'),
         ('hide', 'overlay.py', '                if not visible: control.setVisible(False)'),
         ('card', 'overlay.py', '            self._addControl(control, visible=False)'))
+# imports.84 (a deliberate edit): the lines of CODE as the docs cite them, as at c1536dfe; the code is still there.
+CITED = {'add': 249, 'hide': 256, 'card': 387}
 TEST_FILE = 'test_imports83_empty_square.py'
 
 
@@ -68,9 +70,12 @@ def _news():
 
 
 def _news_block():
-    """imports.83's block of the news: its header line and its line, up to the release before's header."""
+    """imports.83's block of the news: its header line and its line, up to the release before's header.
+
+    imports.84 (a deliberate edit): it no longer leads the news (imports.84's block does), so it is cut from its own
+    header."""
     news = _news()
-    return news[:news.index('v%s\n' % OLDER[0])]
+    return news[news.index('v%s\n' % VERSION):news.index('v%s\n' % OLDER[0])]
 
 
 def _entry():
@@ -94,25 +99,29 @@ def _tests(fname):
 
 
 def test_one_version_everywhere():
-    assert _addon().get('version') == VERSION
-    assert _news().startswith('v%s\n' % VERSION)
+    # imports.84 (a deliberate edit): imports.83 is no longer the newest release. Its entry and its news block are
+    # still there, after the newer ones; the add-on's version is pinned by the newest release's docs test.
+    version = _addon().get('version')
+    assert version.startswith('0.8.0+imports.') and int(version.rpartition('.')[2]) > RELEASE
+    assert 'v%s\n' % VERSION in _news() and not _news().startswith('v%s\n' % VERSION)
     text = _read(ADDON, 'changelog.txt')
-    assert changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
-    assert text.count('\nv.%s\n' % VERSION) == 1
+    assert text.count('\nv.%s\n' % VERSION) == 1 and not changelog_helpers.latestEntry(text).startswith('v.%s\n' % VERSION)
 
 
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     news = _news()
     assert len(news) <= NEWS_LIMIT and not news.endswith('\n')
-    assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == ['v%s' % version for version in (VERSION,) + OLDER]
+    assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
+        'v0.8.0+imports.%d' % (RELEASE + 1)] + ['v%s' % version for version in (VERSION,) + OLDER]   # imports.84 (a deliberate edit): its block leads
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
-    assert len(news) - len(_news_block()) == OLDER_BLOCKS
+    assert len(news) - news.index('v%s\n' % OLDER[0]) == OLDER_BLOCKS
     assert _read(ADDON, 'changelog.txt').count('\nv.%s\n' % GONE) == 1
 
 
 def test_the_pop_up_says_what_you_will_notice_in_plain_words():
-    popup = changelog_helpers.latestEntry(_read(ADDON, 'changelog.txt'))
-    assert popup == 'v.%s\n%s' % (VERSION, '\n'.join(POPUP)) and len(popup) < 2500
+    # imports.84 (a deliberate edit): the pop-up part of imports.83's entry, no longer the newest
+    popup = _entry().split('--- engineering notes ---', 1)[0]
+    assert popup == 'v.%s\n%s\n' % (VERSION, '\n'.join(POPUP)) and len(popup) < 2500
     texts = (('news', '\n'.join(NEWS)), ('pop-up', '\n'.join(POPUP)))
     for name, text in texts:
         assert not [w for w in NOTICED if w not in text], name
@@ -121,14 +130,15 @@ def test_the_pop_up_says_what_you_will_notice_in_plain_words():
 
 
 def test_the_notes_and_the_section_cite_the_fix_where_it_is():
-    """The library holds the cited code on exactly the lines the notes and the section give."""
+    """The library holds the cited code; the notes and the section give the lines it had in their release."""
     notes, section = _notes(), _section()
     assert re.search(r'Lines as at [0-9a-f]{8}\.', notes).group(0)[-9:-1] == re.search(r'lines as at ([0-9a-f]{8})\)', section).group(1)
     for name, fname, code in CODE:
         hits = [i + 1 for i, line in enumerate(_read(LIB, fname).split('\n')) if line == code]
         assert len(hits) == 1, (name, hits)
-        assert re.search(r'\b%s:%d\b' % (re.escape(fname), hits[0]), notes), name
-        assert '`%s:%d`' % (fname, hits[0]) in section, name
+        # imports.84 (a deliberate edit): it moved the code; the docs keep the lines of their own release (CITED)
+        assert re.search(r'\b%s:%d\b' % (re.escape(fname), CITED[name]), notes), name
+        assert '`%s:%d`' % (fname, CITED[name]) in section, name
     for text in (notes, section):
         for words in ('14:12:29', '240 ms', '250 ms', 'GUIControl.cpp', 'GUITexture.cpp', 'setVisible'):
             assert words in text, words

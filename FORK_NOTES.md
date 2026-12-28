@@ -687,6 +687,23 @@ In addition to the per-commit patches against the `plugin.video.pseudotv.live` u
 - Undoing it: stop Kodi, move the live copy back to 5c30e77e (imports.82), then start Kodi. Nothing to migrate.
 - Live checks (after the Kodi restart you approve): kodi.log says 'v0.8.0+imports.83 installed' and no add-on error follows. Then ask Kodi, read-only, every few ms whether the card's four controls are visible (`Control.IsVisible(3002)` to `3005` with the channel logo on and no vignette, as on the box: Kodi numbers an overlay's controls from 3001 in the order they are added) while you switch to an own channel and while a new show begins: never, until the card itself shows.
 
+**Up next on live TV (imports.84):**
+
+- Why: only your own channels had the Up next card. Its check runs in `Player._onIdle`, which `Monitor._chkIdle` calls while one of them plays; the original add-on is the same. The user asked for it on IPTV channels (2026-12-28).
+- How it works (lines as at c107eee0):
+  1. F1 `services.py:1658` `_chkLiveOnNext` runs about once a second while no own channel plays (`services.py:2027`). It reads Kodi's own time left (`PVR.EpgEventRemainingTime(secs)`): the guide's end by the clock, allowing for a pause. Measured on AXN, Cartoon Network and TV3: within 1 s of the guide. `onnext_helpers.py:249` `live_step` decides: once per show, 5 minutes before its end (a quarter of a show shorter than 20 minutes). The card waits while `restart_helpers.WINDOW_READY` says no or a button was just pressed.
+  2. F2 `services.py:1686` `_showLiveOnNext`, a worker: one guide read, never for an own channel; `onnext_helpers.py:265` `live_card`: no next show in the guide, no card. One live card at a time; the last 20 shows that had theirs are remembered (zapping back and forth).
+  3. F3 `overlay.py:171` `OnNextCard`: the card's code, moved out of `Overlay` with the same calls to Kodi; `Overlay` and `overlay.py:367` `LiveOnNext` use it. The live card has the channel logo on a dark backing under the show's picture, so a missing or broken picture never leaves an empty frame. It always removes its controls, also when the add-on stops: Kodi keeps a script's controls on its own windows (`Window.cpp`), and `removeControl` no longer waits once Kodi quits.
+- Decisions (the user's, 2026-12-28): 5 minutes before the end; the channel logo when a show has no picture, and a trial of the guide's picture edition afterwards; silent on live TV; a separate update after imports.83.
+- Behaviour changes (flagged in the plan):
+  - Live channels get the card, following the Show OnNext setting (Artwork or Text) and its position; no new setting.
+  - When the guide moves a show's end, the card can come once more.
+  - Unchanged: your own channels. In 864 sequences of showings, mode changes and closes `Overlay` makes exactly the calls to Kodi it made at c1536dfe.
+- Limits: only as right as the guide (a channel that runs late); more than 5 minutes behind after a pause (a quarter of a short show) there are no cards until the channel is tuned again, also not after skipping forward (Kodi keeps the delay); skipping back is not seen; not for replays, radio, or the 'info screen' and 'Up Next service' modes.
+- Tests: `test_imports84_live_upnext.py` (50), `test_imports84_docs.py` (7). 59 deliberate breaks, 59 caught. Deliberate edits (imports.84) to the tests that look for the card's code in `Overlay` or list the idle loop's steps, and to the docs tests of imports.71-83.
+- Undoing it: stop Kodi, move the live copy back to c1536dfe (imports.83), then start Kodi. Nothing to migrate.
+- Live checks (after the Kodi restart you approve): kodi.log says 'v0.8.0+imports.84 installed' and no add-on error follows. Then a Movistar+ channel (logo) and an epg.best channel (picture) about 5 minutes before a show ends: the card comes, silent, goes at a button press, and comes again on another channel.
+
 **Maintenance posture**: the imports addon does NOT rebase against upstream — it's a one-time fork that diverged from `plugin.video.pseudotv.live` after the `madteevee-on-nightly` rebase. Forward-ports from upstream into imports/ happen manually when needed.
 
 **Eventual replacement plan** (operator-stated, not yet executed): replace `plugin.video.pseudotv.live` with the imports addon. The plan is to deprecate the live sibling once imports has full burn-in confidence. Migration concerns: Kodi addon_data path rename, addon ID change throughout the codebase, M3U URL rewrites for already-emitted Custom channels, pvr.iptvsimple instance config. Deferred for a dedicated session.

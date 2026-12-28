@@ -231,8 +231,9 @@ def test_the_news_fits_kodis_limit_and_says_what_changed():
     # imports.81 (a deliberate edit): imports.81's block leads, before the blocks listed above; none left the news.
     # imports.82 (a deliberate edit): imports.82's block leads, before the blocks listed above; none left the news.
     # imports.83 (a deliberate edit): imports.83's block leads, before the blocks listed above; imports.76's left the news.
+    # imports.84 (a deliberate edit): imports.84's block leads, before the blocks listed above; none left the news.
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.83', 'v0.8.0+imports.82', 'v0.8.0+imports.81', 'v0.8.0+imports.80', 'v0.8.0+imports.79',
+        'v0.8.0+imports.84', 'v0.8.0+imports.83', 'v0.8.0+imports.82', 'v0.8.0+imports.81', 'v0.8.0+imports.80', 'v0.8.0+imports.79',
         'v0.8.0+imports.78', 'v0.8.0+imports.77']
     assert _news_block() == 'v%s\n%s' % (VERSION, '\n'.join(NEWS))
     assert len(_news_block()) <= BLOCK_LIMIT

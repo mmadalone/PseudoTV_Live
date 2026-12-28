@@ -63,6 +63,8 @@ CODE = (('current', 'address_helpers.py', 'def current(address, chid, read_uids,
         ('retry', 'services.py', '        cb, state = self._currentAddress(cb, self.playingItem)'),
         ('wins', 'services.py', '                if epoch is not None and self._play_epoch != epoch and self.isPlaying():'),
         ('screen', 'services.py', '            background, self.background = self.background, None'))
+# imports.84 (a deliberate edit): the lines of CODE as the docs cite them, as at 5c30e77e; the code is still there.
+CITED = {'current': 65, 'find': 53, 'uids': 260, 'guide': 265, 'change': 998, 'addr': 1208, 'end': 1227, 'retry': 1285, 'wins': 1001, 'screen': 1362}
 TEST_FILE = 'test_imports82_moved_address.py'
 
 
@@ -120,8 +122,9 @@ def test_one_version_everywhere():
 def test_the_news_fits_kodis_limit_and_says_what_changed():
     news = _news()
     assert len(news) <= NEWS_LIMIT and not news.endswith('\n')
+    # imports.84 (a deliberate edit): imports.84's block leads, before the blocks listed above; none left the news.
     assert [line for line in news.splitlines() if line.startswith('v0.8.0+imports.')] == [
-        'v0.8.0+imports.%d' % (RELEASE + 1)] + ['v%s' % version for version in (VERSION,) + OLDER[:5]]
+        'v0.8.0+imports.%d' % (RELEASE + 2), 'v0.8.0+imports.%d' % (RELEASE + 1)] + ['v%s' % version for version in (VERSION,) + OLDER[:5]]
     assert _news_block() == 'v%s\n%s\n' % (VERSION, '\n'.join(NEWS))
     # imports.83 (a deliberate edit): imports.83's block leads; of the six older blocks imports.76's left the news
     assert len(news) - news.index('v%s\n' % OLDER[0]) == 889 and OLDER_BLOCKS == 1392
@@ -139,14 +142,15 @@ def test_the_pop_up_says_what_you_will_notice_in_plain_words():
 
 
 def test_the_notes_and_the_section_cite_the_fix_where_it_is():
-    """The library holds the cited code on exactly the lines the notes and the section give."""
+    """The library holds the cited code; the notes and the section give the lines it had in their release."""
     notes, section = _notes(), _section()
     assert re.search(r'Lines as at [0-9a-f]{8}\.', notes).group(0)[-9:-1] == re.search(r'lines as at ([0-9a-f]{8})\)', section).group(1)
     for name, fname, code in CODE:
         hits = [i + 1 for i, line in enumerate(_read(LIB, fname).split('\n')) if line == code]
         assert len(hits) == 1, (name, hits)
-        assert re.search(r'\b%s:%d\b' % (re.escape(fname), hits[0]), notes), name
-        assert '`%s:%d`' % (fname, hits[0]) in section, name
+        # imports.84 (a deliberate edit): it moved the code; the docs keep the lines of their own release (CITED)
+        assert re.search(r'\b%s:%d\b' % (re.escape(fname), CITED[name]), notes), name
+        assert '`%s:%d`' % (fname, CITED[name]) in section, name
     for text in (notes, section):
         for words in ('08:35:41', '117147083', '1251242171', 'GenerateChannelId', 'Error filling PVR item details'):
             assert words in text, words
